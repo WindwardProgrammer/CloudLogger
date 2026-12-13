@@ -1,0 +1,23 @@
+services:
+  service-name:
+    image:
+    # build:
+    #   context: .
+    #   dockerfile: Dockerfile
+    container_name:
+    restart:
+    env_file:
+    environment:
+    ports:
+    volumes:
+    networks:
+    depends_on:
+    healthcheck:
+      test:
+      interval:
+      timeout:
+      retries:
+
+volumes:
+
+networks:
