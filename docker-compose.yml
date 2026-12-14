@@ -1,6 +1,16 @@
 # Production Compose- run all
+include: 
+  - db/docker-compose.yml
 services:
 
+  nginx:
+    image: nginx:alpine
+    ports:
+    - 80:80
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./html:/usr/share/nginx/html:ro
+    restart: unless-stopped
   kafka-broker: 
     image: apache/kafka:latest
     hostname: broker
@@ -51,25 +61,3 @@ services:
       echo -e 'Successfully created the following topics:'
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --list
       "
-#   service-name:
-#     image:
-#     # build:
-#     #   context: .
-#     #   dockerfile: Dockerfile
-#     container_name:
-#     restart:
-#     env_file:
-#     environment:
-#     ports:
-#     volumes:
-#     networks:
-#     depends_on:
-#     healthcheck:
-#       test:
-#       interval:
-#       timeout:
-#       retries:
-
-# volumes:
-
-# networks:

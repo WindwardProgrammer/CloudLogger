@@ -4,18 +4,18 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class User(BaseModel):
-    id: int
+    id: int = Field(title="UUID of the user", description="UUID of the user ")
     name: str = "Unassigned Name"
     signup_ts: datetime | None
     company: str
 
 
 class System(BaseModel):
-    sys_id: str
+    sys_id: str = Field(title="UUID of the system", description="Placeholder")
     readable_name: str = "Unnammed System"
     created_ts: datetime | None
     company: str | None
