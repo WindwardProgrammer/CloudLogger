@@ -1,0 +1,30 @@
+# db/models.py
+# data validation models for inputs into the usersDB.
+
+
+from datetime import datetime
+
+from pydantic import BaseModel
+
+
+class User(BaseModel):
+    id: int
+    name: str = "Unassigned Name"
+    signup_ts: datetime | None
+    company: str
+
+
+class System(BaseModel):
+    sys_id: str
+    readable_name: str = "Unnammed System"
+    created_ts: datetime | None
+    company: str | None
+    location: str | None
+
+
+class worksOn(BaseModel):
+    # Relation mapping. If requested for User, user will be a list of 1 and System will be
+    # all systems that user works on.
+    # otherwise, system is a singular and users is all users working on it
+    users: list[User]
+    systems: list[System]
