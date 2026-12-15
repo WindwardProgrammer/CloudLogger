@@ -1,0 +1,157 @@
+#!/bin/sh
+#
+# pre-commit: block commits that look like they leak secrets.
+#
+# Checks the STAGED content only (what will actually be committed):
+#   1. Forbidden paths   - files under secrets/, .env, private keys, keystores, ...
+#   2. Known values      - any value from the local secrets/ files pasted into code
+#   3. Secret patterns   - private keys, cloud/API tokens, passwords in literals/URLs
+#
+# False positive? Append  "pragma: allowlist secret"  to the line, or, as a
+# last resort, bypass the hook once with:  git commit --no-verify
+#
+# Enable for this clone:  git config core.hooksPath .githooks
+
+set -u
+
+ALLOW_MARKER='pragma: allowlist secret'
+SECRETS_DIR='secrets'
+found=0
+
+red()  { printf '\033[31m%s\033[0m\n' "$*" >&2; }
+warn() { printf '%s\n' "$*" >&2; }
+
+fail() {
+    # $1 = rule, $2 = location, $3 = optional detail
+    if [ "$found" -eq 0 ]; then
+        red "pre-commit: possible secret leak in staged changes"
+        warn ""
+    fi
+    found=1
+    warn "  [$1] $2"
+    [ -n "${3:-}" ] && warn "      $3"
+}
+
+# ---------------------------------------------------------------------------
+# 1. Forbidden paths
+# ---------------------------------------------------------------------------
+staged_files=$(git diff --cached --name-only --diff-filter=ACMR)
+
+printf '%s\n' "$staged_files" | while IFS= read -r f; do
+    [ -z "$f" ] && continue
+    base=${f##*/}
+    case "$f" in
+        secrets_example/*) continue ;;   # templates are fine
+    esac
+    case "$f" in
+        "$SECRETS_DIR"/*|*/"$SECRETS_DIR"/*) echo "forbidden-path|$f|lives in a secrets/ directory" ;;
+    esac
+    case "$base" in
+        .env|.env.*)
+            case "$base" in
+                .env.example|.env.sample|.env.template) ;;
+                *) echo "forbidden-path|$f|.env files hold real credentials" ;;
+            esac ;;
+        *.pem|*.key|*.p12|*.pfx|*.jks|*.keystore|*.ppk|*.kdbx)
+            echo "forbidden-path|$f|key/keystore file" ;;
+        id_rsa|id_dsa|id_ecdsa|id_ed25519)
+            echo "forbidden-path|$f|SSH private key" ;;
+        credentials.json|service-account*.json|.pypirc|.netrc|.htpasswd)
+            echo "forbidden-path|$f|credentials file" ;;
+    esac
+done > "${TMPDIR:-/tmp}/precommit_paths.$$"
+
+while IFS='|' read -r rule loc detail; do
+    fail "$rule" "$loc" "$detail"
+done < "${TMPDIR:-/tmp}/precommit_paths.$$"
+rm -f "${TMPDIR:-/tmp}/precommit_paths.$$"
+
+# ---------------------------------------------------------------------------
+# Collect added lines of the staged diff as  file<TAB>lineno<TAB>text
+# ---------------------------------------------------------------------------
+added=$(git diff --cached -U0 --no-color --no-ext-diff --diff-filter=ACMR |
+    awk '
+        /^\+\+\+ / { f = substr($0, 5); sub(/^b\//, "", f); next }
+        /^@@ /     { split($3, a, ","); n = substr(a[1], 2) + 0; next }
+        /^\+/      { print f "\t" n "\t" substr($0, 2); n++ }
+    ' |
+    grep -v -F "$ALLOW_MARKER" |
+    grep -v -E '^(secrets_example/|\.githooks/)' )
+
+if [ -z "$added" ]; then
+    exit "$found"
+fi
+
+# ---------------------------------------------------------------------------
+# 2. Known secret values from local secrets/ files
+#    (values are never printed)
+# ---------------------------------------------------------------------------
+if [ -d "$SECRETS_DIR" ]; then
+    known="${TMPDIR:-/tmp}/precommit_known.$$"
+    # every non-trivial line of every secrets file, CRs stripped
+    find "$SECRETS_DIR" -type f -exec cat {} + 2>/dev/null |
+        tr -d '\r' | awk 'length($0) >= 6' | sort -u > "$known"
+    if [ -s "$known" ]; then
+        printf '%s\n' "$added" |
+            awk -F'\t' 'NR==FNR { k[NR] = $0; nk = NR; next }
+                        { for (i = 1; i <= nk; i++)
+                              if (index($3, k[i])) { print $1 ":" $2; break } }' \
+                "$known" - > "$known.hits"
+        while IFS= read -r loc; do
+            fail "known-secret-value" "$loc" "contains a value from $SECRETS_DIR/ (not shown)"
+        done < "$known.hits"
+        rm -f "$known.hits"
+    fi
+    rm -f "$known"
+fi
+
+# ---------------------------------------------------------------------------
+# 3. Secret patterns  (rule|extended regex)
+# ---------------------------------------------------------------------------
+# rule|flags|regex   (flags: i = case-insensitive, - = case-sensitive)
+patterns='private-key|-|-----BEGIN ([A-Z]+ )?PRIVATE KEY( BLOCK)?-----
+aws-access-key|-|(^|[^A-Z0-9])(AKIA|ASIA)[A-Z0-9]{16}([^A-Z0-9]|$)
+github-token|-|gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,}
+gitlab-token|-|glpat-[A-Za-z0-9_-]{20,}
+slack-token|-|xox[abposr]-[A-Za-z0-9-]{10,}
+google-api-key|-|AIza[0-9A-Za-z_-]{35}
+stripe-key|-|(sk|rk)_live_[0-9A-Za-z]{20,}
+anthropic-key|-|sk-ant-[A-Za-z0-9_-]{20,}
+openai-key|-|sk-(proj-)?[A-Za-z0-9]{32,}
+jwt|-|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
+password-in-url|-|[a-zA-Z][a-zA-Z0-9+.-]*://[^/:@[:space:]]+:[^/@[:space:]$}{]{3,}@
+hardcoded-credential|i|(password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key|auth[_-]?key|private[_-]?key|client[_-]?secret)["'\'']?[[:space:]]*[:=][[:space:]]*["'\''][^"'\''[:space:]$]{8,}["'\'']
+env-credential|-|[A-Z0-9_]*(PASSWORD|PASSWD|SECRET|TOKEN|API_KEY|ACCESS_KEY)[A-Z0-9_]*[[:space:]]*[:=][[:space:]]*["'\'']?[^"'\''[:space:]$<{]{6,}'
+
+pat_tmp="${TMPDIR:-/tmp}/precommit_pat.$$"
+printf '%s\n' "$patterns" | while IFS='|' read -r rule flags regex; do
+    [ -z "$rule" ] && continue
+    case "$flags" in *i*) gi=-i ;; *) gi= ;; esac
+    printf '%s\n' "$added" | grep $gi -E -- "$regex" |
+    # env-credential: ignore *_FILE vars (docker secrets) and obvious placeholders
+    if [ "$rule" = env-credential ] || [ "$rule" = hardcoded-credential ]; then
+        grep -v -E '_FILE[[:space:]]*[:=]|/run/secrets/|(changeme|example|placeholder|your[_-]|xxxx|\*\*\*\*|dummy|<[^>]+>)'
+    else
+        cat
+    fi |
+    awk -F'\t' -v r="$rule" '{
+        t = $3; sub(/^[ \t]+/, "", t)
+        if (length(t) > 100) t = substr(t, 1, 100) "..."
+        print r "|" $1 ":" $2 "|" t
+    }'
+done > "$pat_tmp"
+
+while IFS='|' read -r rule loc text; do
+    fail "$rule" "$loc" "$text"
+done < "$pat_tmp"
+rm -f "$pat_tmp"
+
+# ---------------------------------------------------------------------------
+if [ "$found" -ne 0 ]; then
+    warn ""
+    warn "Commit blocked. Remove the secret (use $SECRETS_DIR/, env vars or Docker secrets),"
+    warn "unstage the file (git restore --staged <file>), or if this is a false positive"
+    warn "append \"$ALLOW_MARKER\" to the line. Bypass once: git commit --no-verify"
+    exit 1
+fi
+exit 0
