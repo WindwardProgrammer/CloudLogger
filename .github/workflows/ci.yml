@@ -10,7 +10,7 @@ jobs:
             db: ${{ steps.filter.outputs.db }}
         steps:
             - uses: actions/checkout@v4
-            - uses: dornys/paths-filter@v3
+            - uses: dorny/paths-filter@v3
               id: filter
               with: 
                 filters: |
