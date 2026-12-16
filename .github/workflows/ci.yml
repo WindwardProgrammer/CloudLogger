@@ -22,11 +22,14 @@ jobs:
         needs: changes
         if: ${{ needs.changes.outputs.db == 'true'}} 
         runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: .db/
         steps:
             - uses: actions/checkout@v4
             - run: |  # Create env file to come up
                 echo "PLACEHOLDER=NONE" >> db/.env
-            - run: docker compose -f db/docker-compose.yaml  up -d --build --wait
+            - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose exec -t db_api uv run pytest
             - if: always()
               run: docker compose down -v --remove-orphans
