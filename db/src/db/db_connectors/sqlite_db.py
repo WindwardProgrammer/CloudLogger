@@ -1,6 +1,6 @@
 # SQLite db handler. THis is another poke to get the CI runner running.
 
-from .base_db import base_db
+from db.db_connectors.base_db import base_db
 import sqlalchemy
 
 
