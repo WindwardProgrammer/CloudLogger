@@ -4,6 +4,7 @@ services:
     build:
      context: .
      dockerfile: API_dockerfile
+    container_name: db_api
     # ports:
     #   - 80:80
     env_file:
