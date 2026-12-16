@@ -24,6 +24,8 @@ jobs:
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
+            - run: |  # Create env file to come up
+                echo "PLACEHOLDER=NONE" >> .env
             - run: docker compose -f db/docker-compose.yaml  up -d --build --wait
             - run: docker compose exec -t db_api uv run pytest
             - if: always()
