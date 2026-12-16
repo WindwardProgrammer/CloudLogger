@@ -20,7 +20,7 @@ jobs:
     test-db:
         # path: db/*
         needs: changes
-        if: ${{ needs.changes.outputs.db == 'true '}} 
+        if: ${{ needs.changes.outputs.db == 'true'}} 
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
