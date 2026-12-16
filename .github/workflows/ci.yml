@@ -24,7 +24,7 @@ jobs:
         runs-on: ubuntu-latest
         defaults:
             run:
-                working-directory: .db/
+                working-directory: ./db/
         steps:
             - uses: actions/checkout@v4
             - run: |  # Create env file to come up
