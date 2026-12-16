@@ -5,7 +5,7 @@
 # We'll eventually swap to mongo or Postgres.
 # The class here becomes our base structure to allow the others to bind to it.
 
-from ..models import System, User
+from db.models import System, User
 
 
 class base_db:
