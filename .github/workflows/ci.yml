@@ -31,6 +31,7 @@ jobs:
                 echo "PLACEHOLDER=NONE" >> .env
             - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose -f docker-compose.yaml  up -d --build --wait
+            - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose exec -t db_api uv run pytest
             - if: always()
               run: docker compose down -v --remove-orphans

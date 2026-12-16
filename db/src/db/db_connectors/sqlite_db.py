@@ -5,4 +5,4 @@ import sqlalchemy
 
 
 class SQLiteDB(base_db):
-    db_name: str = "SQlite!!"
+    db_name: str = "SQlite!!!!!"
