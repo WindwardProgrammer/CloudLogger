@@ -2,10 +2,19 @@ FROM python:3.15.2
 
 WORKDIR /code
 
-COPY ./requirements.txt /code/requirements.txt
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
-RUN pip install --no-cache-dir --upgrade -r /code/requirements.txt
+ENV UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy
+
+COPY pyproject.toml uv.lock README.md ./
+
+RUN uv sync --locked --no-install-project 
 
 COPY ./src /code/src
+
+RUN uv sync --locked
+
+ENV PATH="/code/.venv/bin:$PATH"
 
 CMD ["fastapi", "run", "src/db/main.py", "--port", "80", "--forwarded-allow-ips", "*", "--root-path", "/userDB"]

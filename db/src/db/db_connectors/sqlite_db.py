@@ -7,6 +7,6 @@ import sqlalchemy
 class SQLiteDB(base_db):
     db_name: str = "SQlite!!!!!"
 
-    def __init__():
+    def __init__(self):
         self.val = 1
         return
