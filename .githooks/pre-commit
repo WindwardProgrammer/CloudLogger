@@ -94,6 +94,7 @@ if [ -d "$SECRETS_DIR" ]; then
     if [ -s "$known" ]; then
         printf '%s\n' "$added" |
             awk -F'\t' 'NR==FNR { k[NR] = $0; nk = NR; next }
+                        $1 ~ "^'"$SECRETS_DIR"'/" { next }
                         { for (i = 1; i <= nk; i++)
                               if (index($3, k[i])) { print $1 ":" $2; break } }' \
                 "$known" - > "$known.hits"

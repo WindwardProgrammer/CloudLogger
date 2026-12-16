@@ -1,0 +1,30 @@
+name: CI Runner
+on:
+    push:
+        branches: [main]
+jobs:
+
+    changes: # find our changed dirs only
+        runs-on: ubuntu-latest
+        outputs:
+            db: ${{ steps.filter.outputs.db }}
+        steps:
+            - uses: actions/checkout@v4
+            - uses: dornys/paths-filter@v3
+              id: filter
+              with: 
+                filters: |
+                    db: 
+                        - "db/**"
+
+    test-db:
+        # path: db/*
+        needs: changes
+        if: ${{ needs.changes.outputs.db == 'true '}} 
+        runs-on: ubuntu-latest
+        steps:
+            - uses: actions/checkout@v4
+            - run: docker compose -f db/docker-compose.yaml  up -d --build --wait
+            - run: docker compose exec -t db_api uv run pytest
+            - if: always()
+              run: docker compose down -f db/docker-compose.yaml -v --remove-orphans
