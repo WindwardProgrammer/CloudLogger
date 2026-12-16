@@ -28,8 +28,8 @@ class TestBaseDB:
     async def test_get_user(self):
         assert (1 + 1) == 2
 
-    def test_2(self):
-        assert (1 + 3) == 2
+    # def test_2(self):
+    #     assert (1 + 3) == 2
 
 
 # class base_db:
