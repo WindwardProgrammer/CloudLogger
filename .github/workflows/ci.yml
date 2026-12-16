@@ -20,7 +20,7 @@ jobs:
     test-db:
         # path: db/*
         needs: changes
-        if: ${{ needs.changes.outputs.db == 'true'}} 
+        # if: ${{ needs.changes.outputs.db == 'true'}} 
         runs-on: ubuntu-latest
         defaults:
             run:
@@ -29,8 +29,6 @@ jobs:
             - uses: actions/checkout@v4
             - run: |  # Create env file to come up
                 echo "PLACEHOLDER=NONE" >> .env
-            - run: docker compose -f docker-compose.yaml  up -d --build --wait
-            - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose exec -t db_api uv run pytest
             - if: always()
