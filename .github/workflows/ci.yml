@@ -28,7 +28,8 @@ jobs:
         steps:
             - uses: actions/checkout@v4
             - run: |  # Create env file to come up
-                echo "PLACEHOLDER=NONE" >> db/.env
+                echo "PLACEHOLDER=NONE" >> .env
+            - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker compose exec -t db_api uv run pytest
             - if: always()
