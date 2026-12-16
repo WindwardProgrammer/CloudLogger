@@ -1,3 +1,5 @@
+# SQLite db handler.
+
 from .base_db import base_db
 
 
