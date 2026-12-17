@@ -17,4 +17,7 @@ RUN uv sync --locked
 
 ENV PATH="/code/.venv/bin:$PATH"
 
-CMD ["fastapi", "run", "src/db/main.py", "--port", "80", "--forwarded-allow-ips", "*", "--root-path", "/userDB"]
+# SQLite database location (SQLite won't create missing directories)
+RUN mkdir -p /code/data
+
+CMD ["fastapi", "run", "src/db/main.py", "--port", "80"]

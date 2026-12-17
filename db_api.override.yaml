@@ -1,0 +1,11 @@
+# Overrides for services included from db/docker-compose.yaml.
+# Applied via the include entry in docker-compose.yaml.
+services:
+  db_api:
+    networks:
+      - app-network 
+    ports: !reset [] # Force it to not use 80:80
+    command: ["fastapi", "run",
+      "src/db/main.py", "--port", "80",
+      "--forwarded-allow-ips", "*",
+      "--root-path", "/userDB"]

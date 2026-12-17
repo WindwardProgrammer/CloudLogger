@@ -6,15 +6,13 @@ sqlite_db.py
 User/System DB working off of sqlite.
 """
 
-import asyncio
+import sqlalchemy as sa
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from db.db_connectors.base_db import base_db
+from db.models import SystemSchema, UserSchema
 
-import sqlalchemy as sa
-from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy.ext.asyncio import create_async_engine
-
-from pydantic import BaseModel, ConfigDict, Field
+from datetime import datetime
 
 
 class sqlBase(DeclarativeBase):
@@ -26,31 +24,59 @@ class Engineer(sqlBase):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(sa.String(30))
-    signup_ts: Mapped[sa.DateTime] = mapped_column(sa.DateTime())
-    company: Mapped[str] = mapped_column(sa.String())
+    signup_ts: Mapped[datetime]
+    company: Mapped[str | None]
 
-    systems_assigned: Mapped[list["System"]] = relationship(back_populates="engineers")
+    # systems_assigned: Mapped[list[System]] = relationship(back_populates="engineers")
 
 
 class System(sqlBase):
-    __tablename = "Systems"
+    __tablename__ = "Systems"
 
     id: Mapped[str] = mapped_column(primary_key=True)
     readable_name: Mapped[str]
-    created_ts: Mapped[sa.DateTime]
+    created_ts: Mapped[datetime]
     company: Mapped[str | None]
     location: Mapped[str | None]
 
-    engineers: Mapped[list[Engineer]] = relationship(back_populates="systems_assigned")
+    # engineers: Mapped[list[Engineer]] = relationship(back_populates="systems_assigned")
 
 
 class SQLiteDB(base_db):
     db_name: str = "SQlite"
 
     def __init__(self):
-        self.engine: sa.Engine = sa.create_engine("https://sqlite:///:memory:")
+        self.engine: sa.Engine = sa.create_engine("sqlite:////code/data/app.db")
+        self.setup_tables()
 
     def setup_tables(self):
-        self.base = sqlBase()
+        self.base = sqlBase
 
         self.base.metadata.create_all(self.engine)
+
+    async def get_user(self, id: int) -> UserSchema | None:
+
+        with Session(self.engine) as session:
+            gotEngineer: Engineer | None = session.get(Engineer, id)
+            if gotEngineer != None:
+                u: UserSchema = UserSchema.model_validate(gotEngineer)
+                return u
+            else:
+                return None  # not found
+
+    async def set_user(self, user: UserSchema) -> bool:
+        with Session(self.engine) as session:
+            newUser = Engineer(**user.model_dump())  # Frontend validates the model
+            session.add(newUser)
+            session.commit()
+            return True
+            # raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
+
+    async def get_system(self, id: str) -> SystemSchema | None:
+        raise NotImplementedError(f"{self.db_name} Base Method get_system called!")
+
+    async def set_system(self, sys: SystemSchema) -> bool:
+        raise NotImplementedError(f"{self.db_name} Base method set_system called!")
+
+    async def get_system_WorksOn(self, sys: SystemSchema) -> bool:
+        raise NotImplementedError(f"{self.db_name} systemWorksOn not Implemented!")

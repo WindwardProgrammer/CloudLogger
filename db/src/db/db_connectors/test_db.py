@@ -1,6 +1,4 @@
-from db.models import System, User
 import pytest
-import pytest_asyncio
 
 
 class TestBaseDB:

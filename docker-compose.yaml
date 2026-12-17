@@ -1,6 +1,8 @@
 # Production Compose- run all
-include: 
-  - db/docker-compose.yml
+include:
+  - path:
+      - db/docker-compose.yaml
+      - db_api.override.yaml
 services:
 
   nginx:
@@ -63,10 +65,6 @@ services:
       echo -e 'Successfully created the following topics:'
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --list
       "
-
-  db_api:
-    networks:
-      - app-network
 
 networks:
   app-network:

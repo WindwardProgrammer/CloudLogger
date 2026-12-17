@@ -1,8 +1,15 @@
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import JSONResponse, RedirectResponse
-from .models import System, User
-from .db_connectors.base_db import base_db
 import os
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse
+
+from .db_connectors.base_db import base_db
+from .db_connectors.sqlite_db import SQLiteDB
+from .models import SystemSchema, UserSchema
+
+from datetime import datetime
+
+from pydantic import ValidationError
 
 app = FastAPI(
     title="User/Notification Database",
@@ -16,22 +23,28 @@ app = FastAPI(
 )
 
 
-def setupDBInstance() -> base_db:
+def setup_db() -> base_db:
+    """
+    Quick helper to process the ENV and get the backend to user.
+    ENv vals:
+    "sqlite": use sqlite
+    other: raise KeyError
+    """
     ENV_DB_BACKEND: str = (os.getenv("DB_BACKEND") or "").strip().lower()
 
     match ENV_DB_BACKEND:
         case "sqlite":
             # sqlite DB load here.
-            return base_db()
+            return SQLiteDB()
         case _:
             raise KeyError(f"Bad Key defined for DB backend! {ENV_DB_BACKEND!r}")
 
 
-database: base_db = setupDBInstance()
+database: base_db = setup_db()
 
 
 @app.exception_handler(NotImplementedError)
-async def NotImplementedError_handler(request: Request, exc: NotImplementedError):
+async def notimplementederror_handler(request: Request, exc: NotImplementedError):
     return JSONResponse(
         status_code=400, content={"message": "Function is not yet implemented!"}
     )
@@ -43,17 +56,37 @@ async def root():
     return RedirectResponse("/docs")
 
 
-@app.get("/users/{user_id}", response_model=User)
-async def get_user_by_id(user_id: int) -> User:
+@app.get("/users/{user_id}", response_model=UserSchema)
+async def get_user_by_id(user_id: int) -> UserSchema:
     """Get a user by their id.
 
-    - **user_id**: Unique identifier for the user."""
+    - **user_id**: Unique identifier for the user.
+    """
+    data: UserSchema | None = await database.get_user(user_id)
 
-    return await database.get_user(user_id)
+    if data is not None:
+        return data
+    else:
+        raise HTTPException(status_code=404, detail="User not found")
+
+
+@app.post("/users/{user_id}")
+async def create_new_user(id: int, name: str, company: str | None):
+    try:
+        newUser = UserSchema(
+            id=id, name=name, company=company, signup_ts=datetime.now()
+        )
+        success = await database.set_user(newUser)
+        if success:
+            return {"msg": "Success", "user": newUser}
+        else:
+            return {"msg": "Failure"}
+    except ValidationError as e:
+        raise HTTPException(status_code=404, detail=f"Invalid user. {e.errors()}; ")
 
 
 @app.get("/users/{user_id}/systems")
-async def get_user_works_on(user_id: int) -> list[System]:
+async def get_user_works_on(user_id: int) -> list[SystemSchema]:
     raise HTTPException(
         status_code=404,
         detail="Not yet implemented",
@@ -64,7 +97,7 @@ async def get_user_works_on(user_id: int) -> list[System]:
 
 
 @app.get("/systems/{system_id}")
-async def get_system(sys_id: str) -> System:
+async def get_system(sys_id: str) -> SystemSchema:
     return await database.get_system(sys_id)
 
 
