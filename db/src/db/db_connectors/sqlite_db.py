@@ -27,7 +27,7 @@ class Engineer(sqlBase):
     signup_ts: Mapped[datetime]
     company: Mapped[str | None]
 
-    # systems_assigned: Mapped[list[System]] = relationship(back_populates="engineers")
+    systems: Mapped[list["WorksOn"]] = relationship(back_populates="user")
 
 
 class System(sqlBase):
@@ -39,7 +39,21 @@ class System(sqlBase):
     company: Mapped[str | None]
     location: Mapped[str | None]
 
-    # engineers: Mapped[list[Engineer]] = relationship(back_populates="systems_assigned")
+    engineers: Mapped[list["WorksOn"]] = relationship(back_populates="system")
+
+
+class WorksOn(sqlBase):
+    __tablename__ = "WorksOn"
+    user_id: Mapped[int] = mapped_column(
+        sa.ForeignKey("Engineers.id"), primary_key=True
+    )
+    system_id: Mapped[str] = mapped_column(
+        sa.ForeignKey("Systems.id"), primary_key=True
+    )
+    notifications_enabled: Mapped[bool]
+
+    user: Mapped[Engineer] = relationship(back_populates="systems")
+    system: Mapped[System] = relationship(back_populates="engineers")
 
 
 class SQLiteDB(base_db):
