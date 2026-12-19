@@ -112,7 +112,7 @@ async def create_new_system(sys_id: str, readable_name: str, company: str | None
     """Create a new system with the provided details."""
     try:
         newSystem = SystemSchema(
-            sys_id=sys_id,
+            id=sys_id,
             readable_name=readable_name,
             created_ts=datetime.now(),
             company=company,

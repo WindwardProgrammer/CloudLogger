@@ -17,7 +17,7 @@ class UserSchema(BaseModel):
 
 class SystemSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    sys_id: str = Field(title="UUID of the system", description="Placeholder")
+    id: str = Field(title="UUID of the system", description="Placeholder")
     readable_name: str = "Unnammed System"
     created_ts: datetime | None
     company: str | None
