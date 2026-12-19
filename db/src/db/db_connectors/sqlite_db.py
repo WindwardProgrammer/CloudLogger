@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from db.db_connectors.base_db import BaseDB
-from db.models import SystemSchema, UserSchema, EventSchema
+from db.models import EventSchema, SystemSchema, UserSchema
 
 
 class sqlBase(DeclarativeBase):

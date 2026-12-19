@@ -8,7 +8,7 @@
 """
 from typing import Any
 
-from db.models import SystemSchema, UserSchema, EventSchema, WorksOnSchema
+from db.models import EventSchema, SystemSchema, UserSchema
 
 
 class BaseDB:

@@ -111,7 +111,8 @@ async def main() -> None:
     while not stop.is_set():
         try:
             published = await relay_batch(db, producer)
-        except Exception as e:  # keep the relay alive; the batch is retried next poll.
+
+        except Exception as e:  #noqa: BLE001 # keep the relay alive; the batch is retried next poll.
             print(f"Relay batch failed: {e!r}")
             published = 0
 
