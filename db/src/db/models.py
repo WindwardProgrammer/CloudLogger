@@ -31,3 +31,14 @@ class WorksOnSchema(BaseModel):
     # otherwise, system is a singular and users is all users working on it
     users: list[UserSchema]
     systems: list[SystemSchema]
+
+class EventSchema(BaseModel):
+    ## Kafka event schema; for transmitting events onto the broker. 
+    model_config = ConfigDict(from_attributes=True)
+    id: int
+    created_ts: datetime
+    published_ts: datetime | None # None when not sent; timestamp once kafka confirms. 
+    event_type: str
+    payload: dict | None # event information; can be empty for events that don't require payload.
+
+

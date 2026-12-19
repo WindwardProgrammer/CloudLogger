@@ -5,7 +5,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
-from .db_connectors.base_db import base_db
+from .db_connectors.base_db import BaseDB
 from .db_connectors.sqlite_db import SQLiteDB
 from .models import SystemSchema, UserSchema
 
@@ -21,7 +21,7 @@ app = FastAPI(
 )
 
 
-def setup_db() -> base_db:
+def setup_db() -> BaseDB:
     """
     Quick helper to process the ENV and get the backend to user.
     ENv vals:
@@ -38,7 +38,7 @@ def setup_db() -> base_db:
             raise KeyError(f"Bad Key defined for DB backend! {ENV_DB_BACKEND!r}")
 
 
-database: base_db = setup_db()
+database: BaseDB = setup_db()
 
 
 @app.exception_handler(NotImplementedError)

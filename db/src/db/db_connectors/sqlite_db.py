@@ -10,8 +10,8 @@ from datetime import datetime
 import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
-from db.db_connectors.base_db import base_db
-from db.models import SystemSchema, UserSchema
+from db.db_connectors.base_db import BaseDB
+from db.models import SystemSchema, UserSchema, EventSchema
 
 
 class sqlBase(DeclarativeBase):
@@ -55,7 +55,16 @@ class WorksOn(sqlBase):
     system: Mapped[System] = relationship(back_populates="engineers")
 
 
-class SQLiteDB(base_db):
+class Outbox(sqlBase):
+    __tablename__ = "Outbox"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    created_ts: Mapped[datetime]
+    published_ts: Mapped[datetime | None]  # None when not sent; timestamp once kafka confirms.
+    event_type: Mapped[str]
+    payload: Mapped[dict | None] = mapped_column(sa.JSON)  # event information; can be empty for events that don't require payload.
+
+
+class SQLiteDB(BaseDB):
     """A base_db implementation using SQLite, with SQLAlchemy under the hood. """
     db_name: str = "SQlite"
 
@@ -152,6 +161,39 @@ class SQLiteDB(base_db):
                 return engineers
             else:
                 return None  # not found
-        
-        
-        # raise NotImplementedError(f"{self.db_name} systemWorksOn not Implemented!")
+
+    ### Outbox
+    # These take a caller-owned Session and never commit: the caller decides the
+    # transaction boundary (e.g. the relay commits only after kafka confirms, and an
+    # API write can add its outbox event in the same transaction as its domain change).
+
+    def session(self) -> Session:
+        """Open a new Session. Use as a context manager; commit when done."""
+        return Session(self.engine)
+
+    async def add_new_outbox_event(self, session: Session, event: EventSchema) -> bool:
+        """Add an event to the outbox table. Caller commits."""
+        session.add(Outbox(**event.model_dump()))  # Frontend validates the model
+        return True
+
+    async def get_outbox_events(
+        self, session: Session, pending: bool = True, limit: int | None = 100
+    ) -> list[EventSchema]:
+        """Events in the outbox, oldest first. If pending, only unpublished ones.
+        Empty list if there are none."""
+        query = session.query(Outbox)
+        if pending:
+            # Note: SQLite ignores FOR UPDATE / SKIP LOCKED, so only run one relay.
+            query = query.filter(Outbox.published_ts == None).with_for_update(
+                skip_locked=True
+            )
+        query = query.order_by(Outbox.id).limit(limit)
+        return [EventSchema.model_validate(e) for e in query]
+
+    async def update_outbox_event(self, session: Session, event: EventSchema) -> bool:
+        """Write the event's published_ts. False if the event doesn't exist. Caller commits."""
+        existingEvent: Outbox | None = session.get(Outbox, event.id)
+        if existingEvent is None:
+            return False
+        existingEvent.published_ts = event.published_ts
+        return True
