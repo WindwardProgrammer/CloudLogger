@@ -5,13 +5,13 @@ User/System DB working off of sqlite.
 Currently written with synchronous SQLAlchemy; A later rewrite will move to async.
 Alembic will be used for migrations; for this POC, the tables are created on startup if they don't exist."""
 
+from datetime import datetime
+
 import sqlalchemy as sa
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
 from db.db_connectors.base_db import base_db
 from db.models import SystemSchema, UserSchema
-
-from datetime import datetime
 
 
 class sqlBase(DeclarativeBase):
@@ -26,7 +26,7 @@ class Engineer(sqlBase):
     signup_ts: Mapped[datetime]
     company: Mapped[str | None]
 
-    systems: Mapped[list["WorksOn"]] = relationship(back_populates="user")
+    systems: Mapped[list[WorksOn]] = relationship(back_populates="user")
 
 
 class System(sqlBase):
@@ -38,7 +38,7 @@ class System(sqlBase):
     company: Mapped[str | None]
     location: Mapped[str | None]
 
-    engineers: Mapped[list["WorksOn"]] = relationship(back_populates="system")
+    engineers: Mapped[list[WorksOn]] = relationship(back_populates="system")
 
 
 class WorksOn(sqlBase):

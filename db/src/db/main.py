@@ -1,20 +1,18 @@
 import os
+from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from pydantic import ValidationError
 
 from .db_connectors.base_db import base_db
 from .db_connectors.sqlite_db import SQLiteDB
 from .models import SystemSchema, UserSchema
 
-from datetime import datetime
-
-from pydantic import ValidationError
-
 app = FastAPI(
     title="User/Notification Database",
     description="API for interacting with users.",
-    version="0.1.0",
+    version="0.3.0",
     contact={
         "name": "Morgan Edlund",
         "url": "https://Placeholder",
