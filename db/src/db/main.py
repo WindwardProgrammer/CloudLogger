@@ -55,6 +55,7 @@ async def root():
     """Default root value- not used."""
     return RedirectResponse("/docs")
 
+### /users/*
 
 @app.get("/users/{user_id}", response_model=UserSchema)
 async def get_user_by_id(user_id: int) -> UserSchema:
@@ -93,14 +94,40 @@ async def get_user_works_on(user_id: int) -> list[SystemSchema]:
     )
 
 
-### Systems
+### Systems/*
 
 
-@app.get("/systems/{system_id}")
+@app.get("/systems/{sys_id}")
 async def get_system(sys_id: str) -> SystemSchema:
-    return await database.get_system(sys_id)
+
+    data: SystemSchema | None = await database.get_system(sys_id)
+    if data:
+        return data
+    else:
+        raise HTTPException(status_code=404, detail="System not found")
+
+
+@app.post("/systems/{sys_id}")
+async def create_new_system(sys_id: str, readable_name: str, company: str | None, location: str | None):
+    """Create a new system with the provided details."""
+    try:
+        newSystem = SystemSchema(
+            sys_id=sys_id,
+            readable_name=readable_name,
+            created_ts=datetime.now(),
+            company=company,
+            location=location,
+        )
+        success = await database.set_system(newSystem)
+        if success:
+            return {"msg": "Success", "system": newSystem}
+        else:
+            return {"msg": "Failure"}
+    except ValidationError as e:
+        raise HTTPException(status_code=404, detail=f"Invalid system. {e.errors()}; ")
 
 
 @app.get("/systems/{system_id}/users")
 async def get_system_engineers(sys_id: str):
     return HTTPException(status_code=404, detail="Not implemented")
+

@@ -86,11 +86,45 @@ class SQLiteDB(base_db):
             return True
             # raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
 
+    async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
+        with Session(self.engine) as session:
+            gotEngineer: Engineer | None = session.get(Engineer, user.id)
+            if gotEngineer != None:
+                systems: list[SystemSchema] = [
+                    SystemSchema.model_validate(s.system) for s in gotEngineer.systems
+                ]
+                return systems
+            else:
+                return None  # not found
+
     async def get_system(self, id: str) -> SystemSchema | None:
-        raise NotImplementedError(f"{self.db_name} Base Method get_system called!")
+        with Session(self.engine) as session:
+            gotSystem: System | None = session.get(System, id)
+            if gotSystem != None:
+                s: SystemSchema = SystemSchema.model_validate(gotSystem)
+                return s
+            else:
+                return None  # not found
+        # raise NotImplementedError(f"{self.db_name} Base Method get_system called!")
 
     async def set_system(self, sys: SystemSchema) -> bool:
-        raise NotImplementedError(f"{self.db_name} Base method set_system called!")
+        with Session(self.engine) as session:
+            newSystem = System(**sys.model_dump())  # Frontend validates the model
+            session.add(newSystem)
+            session.commit()
+            return True
+        # raise NotImplementedError(f"{self.db_name} Base method set_system called!")
 
-    async def get_system_WorksOn(self, sys: SystemSchema) -> bool:
-        raise NotImplementedError(f"{self.db_name} systemWorksOn not Implemented!")
+    async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
+        with Session(self.engine) as session:
+            gotSystem: System | None = session.get(System, sys.id)
+            if gotSystem != None:
+                engineers: list[UserSchema] = [
+                    UserSchema.model_validate(e.user) for e in gotSystem.engineers
+                ]
+                return engineers
+            else:
+                return None  # not found
+        
+        
+        # raise NotImplementedError(f"{self.db_name} systemWorksOn not Implemented!")

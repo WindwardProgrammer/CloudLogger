@@ -23,5 +23,5 @@ class base_db:
     async def set_system(self, sys: SystemSchema) -> bool:
         raise NotImplementedError(f"{self.db_name} Base method set_system called!")
 
-    async def get_system_WorksOn(self, sys: SystemSchema) -> bool:
+    async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
         raise NotImplementedError(f"{self.db_name} systemWorksOn not Implemented!")
