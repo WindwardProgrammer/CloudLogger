@@ -27,12 +27,24 @@ jobs:
                 working-directory: ./db/
         steps:
             - uses: actions/checkout@v4
-            - run: |  # Create env file to come up
-                echo "DB_BACKEND=postgres" >> .env
-                echo "PLACEHOLDER=NONE" >> .env
-            - run: docker compose -f docker-compose.yaml  up -d --build --wait
+
+            - name: create DB info
+              run: |
+                PG_USER=ci_user
+                PG_PASSWORD="$(openssl rand -hex 16)"
+                echo "::add-mask::$PG_PASSWORD""
+                mkdir -p secrets
+                printf '%s' "$PG_USER"          > secrets/db_user
+                printf '%s' "$PG_PASSWORD"      > secrets/db_password
+                cat > .env <<eof
+                DB_BACKEND = postgres
+                DATABASE_URL = postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@postgres:5432/postgres
+                EOF
+
+
+            - run: docker compose -f docker-compose.yaml  up -d --build --wait db_api
             - run: docker exec -t db_api uv run pytest
             - if: failure()
-              run: docker compose logs db_api
+              run: docker compose logs 
             - if: always()
               run: docker compose down -v --remove-orphans
