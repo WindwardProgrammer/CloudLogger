@@ -20,8 +20,9 @@ class BaseDB:
         """Get a user by their id. Returns None if the user does not exist."""
         raise NotImplementedError(f"{self.db_name}: Base Method get_user called!")
 
-    async def set_user(self, user: UserSchema) -> bool:
-        """Set a user. Returns True if the user was added, False otherwise."""
+    async def set_user(self, user: UserSchema) -> UserSchema:
+        """Create a user. The backend assigns the id (any id on `user` is ignored).
+        Returns the stored user, including its new id."""
         raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
 
     ### Systems

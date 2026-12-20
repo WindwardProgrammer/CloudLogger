@@ -1,4 +1,3 @@
-import os
 from datetime import datetime
 
 from fastapi import FastAPI, HTTPException, Request
@@ -6,7 +5,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
 from .db_connectors.base_db import BaseDB
-from .db_connectors.sqlite_db import SQLiteDB
+from .common import setup_db
 from .models import SystemSchema, UserSchema
 
 app = FastAPI(
@@ -19,23 +18,6 @@ app = FastAPI(
         "email": "junk@junk.api",
     },
 )
-
-
-def setup_db() -> BaseDB:
-    """
-    Quick helper to process the ENV and get the backend to user.
-    ENv vals:
-    "sqlite": use sqlite
-    other: raise KeyError
-    """
-    ENV_DB_BACKEND: str = (os.getenv("DB_BACKEND") or "").strip().lower()
-
-    match ENV_DB_BACKEND:
-        case "sqlite":
-            # sqlite DB load here.
-            return SQLiteDB()
-        case _:
-            raise KeyError(f"Bad Key defined for DB backend! {ENV_DB_BACKEND!r}")
 
 
 database: BaseDB = setup_db()
@@ -69,17 +51,13 @@ async def get_user_by_id(user_id: int) -> UserSchema:
         raise HTTPException(status_code=404, detail="User not found")
 
 
-@app.post("/users/{user_id}")
-async def create_new_user(id: int, name: str, company: str | None):
+@app.post("/users")
+async def create_new_user(name: str, company: str | None):
+    """Create a user. The id is assigned by the database and returned."""
     try:
-        newUser = UserSchema(
-            id=id, name=name, company=company, signup_ts=datetime.now()
-        )
-        success = await database.set_user(newUser)
-        if success:
-            return {"msg": "Success", "user": newUser}
-        else:
-            return {"msg": "Failure"}
+        newUser = UserSchema(name=name, company=company, signup_ts=datetime.now())
+        created: UserSchema = await database.set_user(newUser)
+        return {"msg": "Success", "user": created}
     except ValidationError as e:
         raise HTTPException(status_code=404, detail=f"Invalid user. {e.errors()}; ")
 

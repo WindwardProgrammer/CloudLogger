@@ -13,52 +13,32 @@ at-least-once: consumers should dedupe on the message key (the outbox id).
 
 import asyncio
 import json
-import os
 import signal
 from datetime import datetime
 
 from confluent_kafka import KafkaError, Message, Producer
 
 from db.db_connectors.base_db import BaseDB
-from db.db_connectors.sqlite_db import SQLiteDB
+from db.common import Settings, get_settings, setup_db
 from db.models import EventSchema
 
-# todo: have the conf load from env instead
-conf = {
-    "bootstrap.servers": "host1:9092,host2:9092",
-    "client.id": "db_kafka_relay",
-    "acks": "all",
-    "retries": 5,
-    "retry.backoff.ms": 1000,
-}
-
-POLL_INTERVAL_S: float = 1.0
-BATCH_SIZE: int = 100
-FLUSH_TIMEOUT_S: float = 30.0
+def producer_conf(settings: Settings) -> dict:
+    return {
+        "bootstrap.servers": settings.kafka_bootstrap_servers,
+        "client.id": settings.kafka_client_id,
+        "acks": "all",
+        "retries": 5,
+        "retry.backoff.ms": 1000,
+    }
 
 
-def setup_db() -> BaseDB:
-    """
-    Quick helper to process the ENV and get the backend to user.
-    ENv vals:
-    "sqlite": use sqlite
-    other: raise KeyError
-    """
-    ENV_DB_BACKEND: str = (os.getenv("DB_BACKEND") or "").strip().lower()
-
-    match ENV_DB_BACKEND:
-        case "sqlite":
-            # sqlite DB load here.
-            return SQLiteDB()
-        case _:
-            raise KeyError(f"Bad Key defined for DB backend! {ENV_DB_BACKEND!r}")
-
-
-async def relay_batch(db: BaseDB, producer: Producer) -> int:
+async def relay_batch(
+    db: BaseDB, producer: Producer, batch_size: int, flush_timeout_s: float
+) -> int:
     """Publish one batch of pending outbox events. Returns how many were published."""
     with db.session() as session:
         events: list[EventSchema] = await db.get_outbox_events(
-            session, pending=True, limit=BATCH_SIZE
+            session, pending=True, limit=batch_size
         )
         if not events:
             return 0
@@ -84,7 +64,7 @@ async def relay_batch(db: BaseDB, producer: Producer) -> int:
 
         # Wait for kafka's delivery reports. Anything not in `delivered` afterwards
         # stays pending and is retried next poll.
-        producer.flush(FLUSH_TIMEOUT_S)
+        producer.flush(flush_timeout_s)
 
         now = datetime.now()
         for event in events:
@@ -97,8 +77,9 @@ async def relay_batch(db: BaseDB, producer: Producer) -> int:
 
 
 async def main() -> None:
-    db: BaseDB = setup_db()
-    producer = Producer(conf)
+    settings = get_settings()
+    db: BaseDB = setup_db(settings)
+    producer = Producer(producer_conf(settings))
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -110,7 +91,9 @@ async def main() -> None:
 
     while not stop.is_set():
         try:
-            published = await relay_batch(db, producer)
+            published = await relay_batch(
+                db, producer, settings.relay_batch_size, settings.relay_flush_timeout_s
+            )
 
         except Exception as e:  #noqa: BLE001 # keep the relay alive; the batch is retried next poll.
             print(f"Relay batch failed: {e!r}")
@@ -119,11 +102,11 @@ async def main() -> None:
         if published == 0:
             # Nothing to do (or an error); wait before polling again.
             try:
-                await asyncio.wait_for(stop.wait(), timeout=POLL_INTERVAL_S)
+                await asyncio.wait_for(stop.wait(), timeout=settings.relay_poll_interval_s)
             except TimeoutError:
                 pass
 
-    producer.flush(FLUSH_TIMEOUT_S)
+    producer.flush(settings.relay_flush_timeout_s)
 
 
 if __name__ == "__main__":

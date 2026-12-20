@@ -9,7 +9,7 @@ backend (Postgres, Mongo, ...) only needs a new subclass + fixture.
 
 Interface under test (base_db):
     get_user(id)                    -> UserSchema | None
-    set_user(user)                  -> bool
+    set_user(user)                  -> UserSchema (with DB-assigned id)
     get_system(id)                  -> SystemSchema | None
     set_system(sys)                 -> bool
     set_works_on(user_id, sys_id)   -> bool   (False if either side missing)
@@ -28,17 +28,28 @@ from datetime import datetime
 import pytest
 
 from db.db_connectors.base_db import BaseDB
-from db.db_connectors.sqlite_db import SQLiteDB
+from db.db_connectors.sql_db import SQLDB
+from pydantic import ValidationError
+
+from db.common import Settings, setup_db
 from db.kafka_relay import relay_batch
 from db.models import EventSchema, SystemSchema, UserSchema
 
 ### Sample data
 
 
-def make_user(id: int = 1, name: str = "Test Engineer") -> UserSchema:
+def make_user(name: str = "Test Engineer", id: int | None = None) -> UserSchema:
+    """An unsaved user. Pass id only to reference a user that was never stored."""
     return UserSchema(
         id=id, name=name, signup_ts=datetime(2026, 1, 1, 12, 0), company="TestCo"
     )
+
+
+async def store_user(db: BaseDB, name: str = "Test Engineer") -> tuple[UserSchema, int]:
+    """Save a user; return it and its DB-assigned id."""
+    user = await db.set_user(make_user(name))
+    assert user.id is not None
+    return user, user.id
 
 
 def make_system(sys_id: str = "sys-001", name: str = "Test System") -> SystemSchema:
@@ -109,9 +120,23 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_set_and_get_user(self, db: BaseDB):
-        user = make_user()
-        assert await db.set_user(user) is True
-        assert await db.get_user(user.id) == user
+        created = await db.set_user(make_user())
+        assert created.id is not None
+        assert created == make_user(id=created.id)
+        assert await db.get_user(created.id) == created
+
+    @pytest.mark.asyncio
+    async def test_user_ids_autoincrement(self, db: BaseDB):
+        first = await db.set_user(make_user("First"))
+        second = await db.set_user(make_user("Second"))
+        assert first.id is not None and second.id is not None
+        assert second.id > first.id
+
+    @pytest.mark.asyncio
+    async def test_set_user_ignores_supplied_id(self, db: BaseDB):
+        created = await db.set_user(make_user(id=12345))
+        assert created.id != 12345
+        assert await db.get_user(12345) is None
 
     @pytest.mark.asyncio
     async def test_get_missing_user(self, db: BaseDB):
@@ -119,9 +144,10 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_user_nullable_fields(self, db: BaseDB):
-        user = UserSchema(id=2, name="No Company", signup_ts=datetime.now(), company=None)
-        await db.set_user(user)
-        got = await db.get_user(2)
+        user = UserSchema(name="No Company", signup_ts=datetime.now(), company=None)
+        created = await db.set_user(user)
+        assert created.id is not None
+        got = await db.get_user(created.id)
         assert got is not None
         assert got.company is None
 
@@ -156,27 +182,25 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_works_on_links_both_directions(self, db: BaseDB):
-        user, system = make_user(), make_system()
-        await db.set_user(user)
+        (user, user_id), system = await store_user(db), make_system()
         await db.set_system(system)
 
-        assert await db.set_works_on(user.id, system.id) is True
+        assert await db.set_works_on(user_id, system.id) is True
         assert await db.get_user_systems(user) == [system]
         assert await db.get_system_engineers(system) == [user]
 
     @pytest.mark.asyncio
     async def test_works_on_many_to_many(self, db: BaseDB):
-        alice, bob = make_user(1, "Alice"), make_user(2, "Bob")
+        alice, alice_id = await store_user(db, "Alice")
+        bob, bob_id = await store_user(db, "Bob")
         sys_a, sys_b = make_system("sys-a", "A"), make_system("sys-b", "B")
-        for u in (alice, bob):
-            await db.set_user(u)
         for s in (sys_a, sys_b):
             await db.set_system(s)
 
         # Alice works on both; Bob works on sys-a only.
-        await db.set_works_on(alice.id, sys_a.id)
-        await db.set_works_on(alice.id, sys_b.id)
-        await db.set_works_on(bob.id, sys_a.id)
+        await db.set_works_on(alice_id, sys_a.id)
+        await db.set_works_on(alice_id, sys_b.id)
+        await db.set_works_on(bob_id, sys_a.id)
 
         alice_systems = await db.get_user_systems(alice)
         bob_systems = await db.get_user_systems(bob)
@@ -187,13 +211,12 @@ class TestBaseDB:
 
         assert sorted(s.id for s in alice_systems) == ["sys-a", "sys-b"]
         assert [s.id for s in bob_systems] == ["sys-a"]
-        assert sorted(u.id for u in a_engineers) == [1, 2]
-        assert [u.id for u in b_engineers] == [1]
+        assert sorted(u.name for u in a_engineers) == ["Alice", "Bob"]
+        assert [u.name for u in b_engineers] == ["Alice"]
 
     @pytest.mark.asyncio
     async def test_works_on_empty_lists(self, db: BaseDB):
-        user, system = make_user(), make_system()
-        await db.set_user(user)
+        (user, _), system = await store_user(db), make_system()
         await db.set_system(system)
 
         assert await db.get_user_systems(user) == []
@@ -206,12 +229,12 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_works_on_missing_system(self, db: BaseDB):
-        await db.set_user(make_user())
-        assert await db.set_works_on(1, "does-not-exist") is False
+        _, user_id = await store_user(db)
+        assert await db.set_works_on(user_id, "does-not-exist") is False
 
     @pytest.mark.asyncio
     async def test_get_user_systems_missing_user(self, db: BaseDB):
-        assert await db.get_user_systems(make_user(999)) is None
+        assert await db.get_user_systems(make_user(id=999)) is None
 
     @pytest.mark.asyncio
     async def test_get_system_engineers_missing_system(self, db: BaseDB):
@@ -281,7 +304,7 @@ class TestBaseDB:
             session.commit()
 
         producer = FakeProducer(fail_keys={"2"})
-        assert await relay_batch(db, producer) == 2  # type: ignore[arg-type]
+        assert await relay_batch(db, producer, 100, 1.0) == 2  # type: ignore[arg-type]
         assert [m["key"] for m in producer.sent] == ["1", "2", "3"]
 
         with db.session() as session:
@@ -290,14 +313,14 @@ class TestBaseDB:
 
         # Next poll: kafka recovers, the leftover goes out.
         producer.fail_keys.clear()
-        assert await relay_batch(db, producer) == 1  # type: ignore[arg-type]
+        assert await relay_batch(db, producer, 100, 1.0) == 1  # type: ignore[arg-type]
         with db.session() as session:
             assert await db.get_outbox_events(session, pending=True) == []
 
     @pytest.mark.asyncio
     async def test_relay_empty_outbox(self, db: BaseDB):
         producer = FakeProducer()
-        assert await relay_batch(db, producer) == 0  # type: ignore[arg-type]
+        assert await relay_batch(db, producer, 100, 1.0) == 0  # type: ignore[arg-type]
         assert producer.sent == []
 
 
@@ -320,6 +343,43 @@ class FakeProducer:
         return 0
 
 
+### Config / setup_db
+
+
+class TestSettings:
+    """common.Settings + setup_db. _env_file=None keeps a local .env out of it."""
+
+    def test_reads_env(self, monkeypatch):
+        monkeypatch.setenv("DB_BACKEND", "sqlite")
+        monkeypatch.setenv("DATABASE_URL", "sqlite:///from-env.db")
+        monkeypatch.setenv("RELAY_BATCH_SIZE", "7")
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        assert settings.db_backend == "sqlite"
+        assert settings.database_url == "sqlite:///from-env.db"
+        assert settings.relay_batch_size == 7
+
+    def test_missing_backend_fails(self, monkeypatch):
+        monkeypatch.delenv("DB_BACKEND", raising=False)
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)  # type: ignore[call-arg]
+
+    def test_unknown_backend_fails(self, monkeypatch):
+        monkeypatch.setenv("DB_BACKEND", "mongo")
+        with pytest.raises(ValidationError):
+            Settings(_env_file=None)  # type: ignore[call-arg]
+
+    def test_setup_db_uses_database_url(self, tmp_path):
+        settings = Settings(  # type: ignore[call-arg]
+            _env_file=None,
+            db_backend="sqlite",
+            database_url=f"sqlite:///{tmp_path / 'setup.db'}",
+        )
+        database = setup_db(settings)
+        assert isinstance(database, SQLDB)
+        assert (tmp_path / "setup.db").exists()
+        database.engine.dispose()
+
+
 ### Backends
 
 
@@ -329,6 +389,6 @@ class TestSQLiteDB(TestBaseDB):
     @pytest.fixture
     def db(self, tmp_path) -> Iterator[BaseDB]:
         # Fresh file DB per test; never touches /code/data/app.db.
-        database = SQLiteDB(f"sqlite:///{tmp_path / 'test.db'}")
+        database = SQLDB(f"sqlite:///{tmp_path / 'test.db'}")
         yield database
         database.engine.dispose()

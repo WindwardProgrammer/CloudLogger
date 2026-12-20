@@ -11,27 +11,51 @@ services:
       - .env
     volumes:
       - db_data:/code/data
+    networks:
+      - postgres_network
 
-#   service-name:
-#     image:
-#     # build:
-#     #   context: .
-#     #   dockerfile: Dockerfile
-#     container_name:
-#     restart:
-#     env_file:
-#     environment:
-#     ports:
-#     volumes:
-#     networks:
-#     depends_on:
-#     healthcheck:
-#       test:
-#       interval:
-#       timeout:
-#       retries:
+  kafka-relay:
+    build:
+      context: .
+      dockerfile: API_dockerfile
+    container_name: db_api_kafka-relay
+    env_file:
+      - .env
+    networks:
+      - postgres_network
+    command: >
+      sh -c "python3 src/db/kafka_relay.py"
+
+  postgres:
+    image: postgres:15.3-alpine
+    container_name: db_api_postgres
+    restart: always
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER: /run/secrets/db_user
+      POSTGRES_PASSWORD: /run/secrets/db_password
+
+    secrets:
+      - db_user
+      - db_password
+    # ports:
+    #   - 5432:5432
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    networks:
+      - postgres_network
 
 volumes:
   db_data:
 
-# networks:
+networks:
+  postgres_network:
+    driver: bridge
+
+
+secrets:
+  db_password:
+    file: ./secrets/postgres_password
+  db_user:
+    file: ./secrets/postgres_user

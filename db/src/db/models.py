@@ -9,7 +9,11 @@ from pydantic import BaseModel, ConfigDict, Field
 
 class UserSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True)
-    id: int = Field(title="UUID of the user", description="UUID of the user ")
+    id: int | None = Field(
+        default=None,
+        title="ID of the user",
+        description="Assigned by the database on creation; None until stored.",
+    )
     name: str = "Unassigned Name"
     signup_ts: datetime | None
     company: str | None

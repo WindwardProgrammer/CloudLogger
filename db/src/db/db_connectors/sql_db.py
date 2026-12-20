@@ -12,6 +12,7 @@ from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, rela
 
 from db.db_connectors.base_db import BaseDB
 from db.models import EventSchema, SystemSchema, UserSchema
+from sqlalchemy.dialects.postgresql import JSONB
 
 
 class sqlBase(DeclarativeBase):
@@ -21,7 +22,7 @@ class sqlBase(DeclarativeBase):
 class Engineer(sqlBase):
     __tablename__ = "Engineers"
 
-    id: Mapped[int] = mapped_column(primary_key=True)
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)  # assigned by the DB
     name: Mapped[str] = mapped_column(sa.String(30))
     signup_ts: Mapped[datetime]
     company: Mapped[str | None]
@@ -61,10 +62,10 @@ class Outbox(sqlBase):
     created_ts: Mapped[datetime]
     published_ts: Mapped[datetime | None]  # None when not sent; timestamp once kafka confirms.
     event_type: Mapped[str]
-    payload: Mapped[dict | None] = mapped_column(sa.JSON)  # event information; can be empty for events that don't require payload.
+    payload: Mapped[dict | None] = mapped_column(sa.JSON().with_variant(JSONB, "postgresql"))  # event information; can be empty for events that don't require payload.
 
 
-class SQLiteDB(BaseDB):
+class SQLDB(BaseDB):
     """A base_db implementation using SQLite, with SQLAlchemy under the hood. """
     db_name: str = "SQlite"
 
@@ -89,14 +90,14 @@ class SQLiteDB(BaseDB):
             else:
                 return None  # not found
 
-    async def set_user(self, user: UserSchema) -> bool:
-        """Create a new user. Returns True if the user was added, False otherwise."""
+    async def set_user(self, user: UserSchema) -> UserSchema:
+        """Create a new user. The DB assigns the id; any id on `user` is ignored.
+        Returns the stored user, including its new id."""
         with Session(self.engine) as session:
-            newUser = Engineer(**user.model_dump())  # Frontend validates the model
+            newUser = Engineer(**user.model_dump(exclude={"id"}))  # Frontend validates the model
             session.add(newUser)
-            #TODO: Handle duplicate user id gracefully; currently throws IntegrityError.
             session.commit()
-            return True
+            return UserSchema.model_validate(newUser)
             # raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
 
     async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
