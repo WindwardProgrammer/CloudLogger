@@ -20,7 +20,7 @@ jobs:
     test-db:
         # path: db/*
         needs: changes
-        if: ${{ needs.changes.outputs.db == 'true'}} 
+        # if: ${{ needs.changes.outputs.db == 'true'}} 
         runs-on: ubuntu-latest
         defaults:
             run:
@@ -32,7 +32,7 @@ jobs:
               run: |
                 PG_USER=ci_user
                 PG_PASSWORD="$(openssl rand -hex 16)"
-                echo "::add-mask::$PG_PASSWORD""
+                echo "::add-mask::$PG_PASSWORD"
                 mkdir -p secrets
                 printf '%s' "$PG_USER"          > secrets/db_user
                 printf '%s' "$PG_PASSWORD"      > secrets/db_password
