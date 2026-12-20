@@ -9,3 +9,12 @@ services:
       "src/db/main.py", "--port", "80",
       "--forwarded-allow-ips", "*",
       "--root-path", "/userDB"]
+  
+  kafka-relay:
+    networks:
+      - app-network
+    depends_on:
+      init_kafka:
+        condition: service_completed_successfully
+      kafka-broker:
+        condition: service_healthy
