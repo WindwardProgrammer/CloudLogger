@@ -12,7 +12,9 @@ COPY pyproject.toml uv.lock README.md ./
 RUN uv sync --locked --no-install-project 
 
 COPY ./src /code/src
-
+# Migrations: run by the `migrate` compose service (alembic upgrade head) before the API starts.
+COPY alembic.ini ./
+COPY ./alembic /code/alembic
 RUN uv sync --locked
 
 ENV PATH="/code/.venv/bin:$PATH"

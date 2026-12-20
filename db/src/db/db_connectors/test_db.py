@@ -23,12 +23,12 @@ Interface under test (base_db):
 """
 
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
 from db.db_connectors.base_db import BaseDB
-from db.db_connectors.sql_db import SQLDB
+from db.db_connectors.sql_db import SQLDB, sqlBase
 from pydantic import ValidationError
 
 from db.common import Settings, setup_db
@@ -144,12 +144,26 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_user_nullable_fields(self, db: BaseDB):
-        user = UserSchema(name="No Company", signup_ts=datetime.now(), company=None)
+        user = UserSchema(name="No Company", signup_ts=datetime.now(UTC), company=None)
         created = await db.set_user(user)
         assert created.id is not None
         got = await db.get_user(created.id)
         assert got is not None
         assert got.company is None
+
+    @pytest.mark.asyncio
+    async def test_timestamps_round_trip_as_utc(self, db: BaseDB):
+        # 14:00 at UTC+02:00 is 12:00 UTC; it must come back as that instant, in UTC.
+        plus_two = timezone(timedelta(hours=2))
+        user = UserSchema(
+            name="TZ", signup_ts=datetime(2026, 6, 1, 14, 0, tzinfo=plus_two), company=None
+        )
+        created = await db.set_user(user)
+        assert created.id is not None
+        got = await db.get_user(created.id)
+        assert got is not None and got.signup_ts is not None
+        assert got.signup_ts == datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+        assert got.signup_ts.utcoffset() == timedelta(0)
 
     # --- Systems ---
 
@@ -168,7 +182,7 @@ class TestBaseDB:
         system = SystemSchema(
             id="sys-bare",
             readable_name="Bare",
-            created_ts=datetime.now(),
+            created_ts=datetime.now(UTC),
             company=None,
             location=None,
         )
@@ -343,6 +357,25 @@ class FakeProducer:
         return 0
 
 
+### Schemas
+
+
+class TestUTCDateTime:
+    def test_naive_is_assumed_utc(self):
+        user = make_user()
+        assert user.signup_ts == datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+    def test_aware_is_converted_to_utc(self):
+        user = UserSchema(
+            name="x",
+            signup_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
+            company=None,
+        )
+        assert user.signup_ts is not None
+        assert user.signup_ts.tzinfo == UTC
+        assert user.signup_ts.hour == 12
+
+
 ### Config / setup_db
 
 
@@ -370,13 +403,25 @@ class TestSettings:
 
     def test_setup_db_uses_database_url(self, tmp_path):
         settings = Settings(  # type: ignore[call-arg]
-            _env_file=None,
+            _env_file=None,  # type: ignore[call-arg]
             db_backend="sqlite",
             database_url=f"sqlite:///{tmp_path / 'setup.db'}",
         )
         database = setup_db(settings)
         assert isinstance(database, SQLDB)
-        assert (tmp_path / "setup.db").exists()
+        assert database.engine.url.database == str(tmp_path / "setup.db")
+        database.engine.dispose()
+
+    def test_setup_db_postgres_backend(self):
+        # Engine creation is lazy: no server needed to check the URL is used.
+        settings = Settings(  # type: ignore[call-arg]
+            _env_file=None,  # type: ignore[call-arg]
+            db_backend="postgres",
+            database_url="postgresql+psycopg://user:pw@postgres:5432/app",
+        )
+        database = setup_db(settings)
+        assert isinstance(database, SQLDB)
+        assert database.engine.dialect.name == "postgresql"
         database.engine.dispose()
 
 
@@ -390,5 +435,7 @@ class TestSQLiteDB(TestBaseDB):
     def db(self, tmp_path) -> Iterator[BaseDB]:
         # Fresh file DB per test; never touches /code/data/app.db.
         database = SQLDB(f"sqlite:///{tmp_path / 'test.db'}")
+        # Alembic owns the schema in deployment; tests build it straight from the models.
+        sqlBase.metadata.create_all(database.engine)
         yield database
         database.engine.dispose()

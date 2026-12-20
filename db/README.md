@@ -14,3 +14,12 @@ Contains information On:
 The compose file in this directory assumess it's being run in test mode.
 Run ```docker compose up --build -d```, then go to https://localhost:80/docs to see API specification. 
 To run tests: run ``` docker exec -t db_api uv run pytest ``` after composing up. 
+
+
+# Updating the database Model
+Compose the system in development: 
+```docker compose down -v```, ``` docker compose up --buld -d```
+then, with the containers up: 
+``` docker compose run --rm --no-deps -v "${PWD}\alembic\versions:/code/alembic/versions" migrate alembic revision --autogenerate -m "describe change"```
+
+Afterwards, re run compose up to push the alembic changes into the image. The ```migrate``` container in the compose.yaml will load the new revision and migrate the database in production. 

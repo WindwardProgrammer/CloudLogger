@@ -14,7 +14,7 @@ at-least-once: consumers should dedupe on the message key (the outbox id).
 import asyncio
 import json
 import signal
-from datetime import datetime
+from datetime import UTC, datetime
 
 from confluent_kafka import KafkaError, Message, Producer
 
@@ -66,7 +66,7 @@ async def relay_batch(
         # stays pending and is retried next poll.
         producer.flush(flush_timeout_s)
 
-        now = datetime.now()
+        now = datetime.now(UTC)
         for event in events:
             if event.id in delivered:
                 event.published_ts = now

@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import UTC, datetime
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -55,7 +55,7 @@ async def get_user_by_id(user_id: int) -> UserSchema:
 async def create_new_user(name: str, company: str | None):
     """Create a user. The id is assigned by the database and returned."""
     try:
-        newUser = UserSchema(name=name, company=company, signup_ts=datetime.now())
+        newUser = UserSchema(name=name, company=company, signup_ts=datetime.now(UTC))
         created: UserSchema = await database.set_user(newUser)
         return {"msg": "Success", "user": created}
     except ValidationError as e:
@@ -90,7 +90,7 @@ async def create_new_system(sys_id: str, readable_name: str, company: str | None
         newSystem = SystemSchema(
             id=sys_id,
             readable_name=readable_name,
-            created_ts=datetime.now(),
+            created_ts=datetime.now(UTC),
             company=company,
             location=location,
         )

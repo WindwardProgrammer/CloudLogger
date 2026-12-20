@@ -1,9 +1,10 @@
 """
-sqlite_db.py
-User/System DB working off of sqlite.
+sql_db.py
+User/System DB on SQLAlchemy (Postgres in deployment; SQLite for local tests).
 
 Currently written with synchronous SQLAlchemy; A later rewrite will move to async.
-Alembic will be used for migrations; for this POC, the tables are created on startup if they don't exist."""
+The schema is owned by Alembic (`alembic upgrade head`); this module never creates
+tables. Tests create them directly from sqlBase.metadata."""
 
 from datetime import datetime
 
@@ -14,9 +15,9 @@ from db.db_connectors.base_db import BaseDB
 from db.models import EventSchema, SystemSchema, UserSchema
 from sqlalchemy.dialects.postgresql import JSONB
 
-
 class sqlBase(DeclarativeBase):
-    pass
+    # All Mapped[datetime] columns are timezone-aware (timestamptz on Postgres).
+    type_annotation_map = {datetime: sa.DateTime(timezone=True)}
 
 
 class Engineer(sqlBase):
@@ -66,18 +67,12 @@ class Outbox(sqlBase):
 
 
 class SQLDB(BaseDB):
-    """A base_db implementation using SQLite, with SQLAlchemy under the hood. """
-    db_name: str = "SQlite"
+    """A BaseDB implementation on SQLAlchemy; works with any SQLAlchemy URL."""
+    db_name: str = "SQL"
 
     def __init__(self, db_url: str = "sqlite:////code/data/app.db"):
         # db_url is overridable so tests can point at a throwaway file.
-        self.engine: sa.Engine = sa.create_engine(db_url)
-        self.setup_tables()
-
-    def setup_tables(self):
-        """Create tables if they don't exist."""
-        self.base = sqlBase
-        self.base.metadata.create_all(self.engine)
+        self.engine: sa.Engine = sa.create_engine(db_url, pool_pre_ping=True)
 
     async def get_user(self, id: int) -> UserSchema | None:
         """Get a user by their id. Returns None if the user does not exist."""

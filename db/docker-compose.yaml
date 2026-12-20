@@ -1,5 +1,7 @@
 services:
 
+
+
   db_api:
     build:
      context: .
@@ -13,6 +15,11 @@ services:
       - db_data:/code/data
     networks:
       - postgres_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
 
   kafka-relay:
     build:
@@ -23,6 +30,11 @@ services:
       - .env
     networks:
       - postgres_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     command: >
       sh -c "python3 src/db/kafka_relay.py"
 
@@ -33,21 +45,44 @@ services:
     env_file:
       - .env
     environment:
-      POSTGRES_USER: /run/secrets/db_user
-      POSTGRES_PASSWORD: /run/secrets/db_password
-
+      POSTGRES_USER_FILE: /run/secrets/db_user
+      POSTGRES_PASSWORD_FILE: /run/secrets/db_password
     secrets:
       - db_user
       - db_password
+    healthcheck:
+      # $$ escapes compose interpolation, so the container's shell expands it.
+      test: ["CMD-SHELL", "pg_isready -U \"$$(cat /run/secrets/db_user)\" -d postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
     # ports:
     #   - 5432:5432
     volumes:
-      - db_data:/var/lib/postgresql/data
+      - pg_data:/var/lib/postgresql/data
     networks:
       - postgres_network
 
+  # One shot worker for migrating DB through alembic.
+  migrate:
+    build:
+      context: .
+      dockerfile: API_dockerfile
+    container_name: db_api_migrate
+    env_file:
+      - .env
+    networks:
+      - postgres_network
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
 volumes:
   db_data:
+  pg_data:
 
 networks:
   postgres_network:

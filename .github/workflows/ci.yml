@@ -28,7 +28,7 @@ jobs:
         steps:
             - uses: actions/checkout@v4
             - run: |  # Create env file to come up
-                echo "DB_BACKEND=sqlite" >> .env
+                echo "DB_BACKEND=postgres" >> .env
                 echo "PLACEHOLDER=NONE" >> .env
             - run: docker compose -f docker-compose.yaml  up -d --build --wait
             - run: docker exec -t db_api uv run pytest

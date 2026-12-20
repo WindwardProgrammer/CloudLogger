@@ -27,8 +27,7 @@ class Settings(BaseSettings):
 
     ### Database
     # Required: no default, so a missing/typo'd value fails loudly at startup.
-    # Add "postgres" here (and to setup_db) once the driver is installed.
-    db_backend: Literal["sqlite"]
+    db_backend: Literal["sqlite", "postgres"]
     database_url: str = "sqlite:////code/data/app.db"  # on the db_data volume
 
     ### Kafka relay
@@ -50,7 +49,8 @@ def setup_db(settings: Settings | None = None) -> BaseDB:
     settings = settings or get_settings()
 
     match settings.db_backend:
-        case "sqlite":
+        case "sqlite" | "postgres":
+            # Same SQLAlchemy implementation; DATABASE_URL picks the dialect.
             return SQLDB(settings.database_url)
         case _:
             raise KeyError(f"Bad Key defined for DB backend! {settings.db_backend!r}")
