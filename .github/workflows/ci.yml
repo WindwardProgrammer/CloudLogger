@@ -34,8 +34,8 @@ jobs:
                 PG_PASSWORD="$(openssl rand -hex 16)"
                 echo "::add-mask::$PG_PASSWORD"
                 mkdir -p secrets
-                printf '%s' "$PG_USER"          > secrets/db_user
-                printf '%s' "$PG_PASSWORD"      > secrets/db_password
+                printf '%s' "$PG_USER"          > secrets/postgres_user
+                printf '%s' "$PG_PASSWORD"      > secrets/postgres_password
                 cat > .env <<eof
                 DB_BACKEND = postgres
                 DATABASE_URL = postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@postgres:5432/postgres
