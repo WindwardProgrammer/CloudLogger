@@ -6,15 +6,15 @@ Currently written with synchronous SQLAlchemy; A later rewrite will move to asyn
 The schema is owned by Alembic (`alembic upgrade head`); this module never creates
 tables. Tests create them directly from sqlBase.metadata."""
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import sqlalchemy as sa
+from notifier.db_connectors.base_db import BaseDB
+from notifier.models import EventSchema, InboxSchema
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
-from notifier.db_connectors.base_db import BaseDB
-from notifier.models import EventSchema, InboxSchema
 
 class sqlBase(DeclarativeBase):
     # All Mapped[datetime] columns are timezone-aware (timestamptz on Postgres).
@@ -83,8 +83,8 @@ class SQLDB(BaseDB):
 
 
     async def mark_inbox_processed(self, session: Session, ids: list[int]) -> bool:
-        """Mark events in the inbox as processed."""
-        session.query(Inbox).filter(Inbox.id.in_(ids)).update({"processed_ts": datetime.utcnow()})
+        """Mark events in the inbox as processed. Caller commits."""
+        session.query(Inbox).filter(Inbox.id.in_(ids)).update({"processed_ts": datetime.now(UTC)})
         return True
 
     ### Outbox

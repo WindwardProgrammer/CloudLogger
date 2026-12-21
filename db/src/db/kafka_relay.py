@@ -18,9 +18,10 @@ from datetime import UTC, datetime
 
 from confluent_kafka import KafkaError, Message, Producer
 
-from db.db_connectors.base_db import BaseDB
 from db.common import Settings, get_settings, setup_db
+from db.db_connectors.base_db import BaseDB
 from db.models import EventSchema
+
 
 def producer_conf(settings: Settings) -> dict:
     return {

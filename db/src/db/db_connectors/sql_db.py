@@ -9,11 +9,11 @@ tables. Tests create them directly from sqlBase.metadata."""
 from datetime import datetime
 
 import sqlalchemy as sa
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
-
 from db.db_connectors.base_db import BaseDB
 from db.models import EventSchema, SystemSchema, UserSchema
 from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+
 
 class sqlBase(DeclarativeBase):
     # All Mapped[datetime] columns are timezone-aware (timestamptz on Postgres).

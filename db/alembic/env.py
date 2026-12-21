@@ -1,12 +1,9 @@
 from logging.config import fileConfig
 
-from db.db_connectors.sql_db import sqlBase
-from sqlalchemy import create_engine, engine_from_config
-from sqlalchemy import pool
-
 from alembic import context
-
 from db.common import get_settings
+from db.db_connectors.sql_db import sqlBase
+from sqlalchemy import create_engine, pool
 
 # this is the Alembic Config object, which provides
 # access to the values within the .ini file in use.

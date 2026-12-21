@@ -26,14 +26,12 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-
+from db.common import Settings, setup_db
 from db.db_connectors.base_db import BaseDB
 from db.db_connectors.sql_db import SQLDB, sqlBase
-from pydantic import ValidationError
-
-from db.common import Settings, setup_db
 from db.kafka_relay import relay_batch
 from db.models import EventSchema, SystemSchema, UserSchema
+from pydantic import ValidationError
 
 ### Sample data
 

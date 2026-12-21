@@ -31,9 +31,10 @@ class BaseDB:
         """
         raise NotImplementedError(f"{self.db_name}: Base Method get_inbox_events called!")
 
-    async def update_inbox_event(self, session: Any, event: InboxSchema) -> bool:
-        """Update an event in the inbox table. Returns True if the event was updated."""
-        raise NotImplementedError(f"{self.db_name}: Base Method update_inbox_event called!")
+    async def mark_inbox_processed(self, session: Any, ids: list[int]) -> bool:
+        """Set processed_ts to now (UTC) on the inbox events with these ids.
+        Unknown ids are ignored. Caller commits."""
+        raise NotImplementedError(f"{self.db_name}: Base Method mark_inbox_processed called!")
 
     ### Outbox table
     # Outbox methods take a backend-specific session (from self.session()) and do not

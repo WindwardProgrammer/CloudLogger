@@ -4,8 +4,8 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from pydantic import ValidationError
 
-from .db_connectors.base_db import BaseDB
 from .common import setup_db
+from .db_connectors.base_db import BaseDB
 from .models import SystemSchema, UserSchema
 
 app = FastAPI(

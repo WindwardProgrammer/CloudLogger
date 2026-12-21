@@ -1,65 +1,55 @@
 """
 test_db.py
 
-Contract tests for the base_db interface.
+Contract tests for the notifier's base_db interface, plus the inbox consumer.
 
 TestBaseDB holds every test any backend must pass. A backend gets tested by
 subclassing it and overriding the `db` fixture (see TestSQLiteDB). Adding a new
 backend (Postgres, Mongo, ...) only needs a new subclass + fixture.
 
-Interface under test (base_db):
-    get_user(id)                    -> UserSchema | None
-    set_user(user)                  -> UserSchema (with DB-assigned id)
-    get_system(id)                  -> SystemSchema | None
-    set_system(sys)                 -> bool
-    set_works_on(user_id, sys_id)   -> bool   (False if either side missing)
-    get_user_systems(user)          -> list[SystemSchema] | None (None if no user)
-    get_system_engineers(sys)       -> list[UserSchema] | None   (None if no system)
-
-    Outbox methods take a session from db.session() and never commit:
+Interface under test (base_db). Every method takes a session from db.session() and
+never commits; the caller owns the transaction:
+    add_new_inbox_event(session, event)             -> bool  (False if id already stored)
+    get_inbox_events(session, pending, limit)       -> list[InboxSchema]
+    mark_inbox_processed(session, ids)              -> bool
     add_new_outbox_event(session, event)            -> bool
     get_outbox_events(session, pending, limit)      -> list[EventSchema]
     update_outbox_event(session, event)             -> bool
 """
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
-
-from db.db_connectors.base_db import BaseDB
-from db.db_connectors.sql_db import SQLDB, sqlBase
+from confluent_kafka import TopicPartition
+from notifier.common import Settings, setup_db
+from notifier.consumer import process_message, rewind_to
+from notifier.db_connectors.base_db import BaseDB
+from notifier.db_connectors.sql_db import SQLDB, sqlBase
+from notifier.models import EventSchema, InboxSchema
 from pydantic import ValidationError
-
-from db.common import Settings, setup_db
-from db.kafka_relay import relay_batch
-from db.models import EventSchema, SystemSchema, UserSchema
 
 ### Sample data
 
+PAYLOAD = {"user_ids": [1, 2], "body": "System down"}
 
-def make_user(name: str = "Test Engineer", id: int | None = None) -> UserSchema:
-    """An unsaved user. Pass id only to reference a user that was never stored."""
-    return UserSchema(
-        id=id, name=name, signup_ts=datetime(2026, 1, 1, 12, 0), company="TestCo"
+
+def make_inbox_event(id: int = 1, event_type: str = "alerts.email") -> InboxSchema:
+    return InboxSchema(
+        id=id,
+        created_ts=datetime(2026, 1, 3, 12, 0),
+        event_type=event_type,
+        payload=PAYLOAD,
     )
 
 
-async def store_user(db: BaseDB, name: str = "Test Engineer") -> tuple[UserSchema, int]:
-    """Save a user; return it and its DB-assigned id."""
-    user = await db.set_user(make_user(name))
-    assert user.id is not None
-    return user, user.id
-
-
-def make_system(sys_id: str = "sys-001", name: str = "Test System") -> SystemSchema:
-    return SystemSchema(
-        id=sys_id,
-        readable_name=name,
-        created_ts=datetime(2026, 1, 2, 12, 0),
-        company="TestCo",
-        location="Lab 1",
-    )
+async def store_inbox_events(db: BaseDB, *ids: int) -> None:
+    """Store one inbox event per id and commit."""
+    with db.session() as session:
+        for i in ids:
+            assert await db.add_new_inbox_event(session, make_inbox_event(i)) is True
+        session.commit()
 
 
 def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
@@ -72,6 +62,40 @@ def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
     )
 
 
+class FakeMessage:
+    """Stand-in for confluent_kafka.Message, shaped like what the db/ relay sends:
+    key = outbox id as text, topic = event type, value = JSON payload only."""
+
+    def __init__(
+        self,
+        key: bytes | None = b"1",
+        value: bytes | None = json.dumps(PAYLOAD).encode(),
+        topic: str | None = "alerts.email",
+        partition: int = 0,
+        offset: int = 0,
+    ):
+        self._key, self._value, self._topic = key, value, topic
+        self._partition, self._offset = partition, offset
+
+    def key(self) -> bytes | None:
+        return self._key
+
+    def value(self) -> bytes | None:
+        return self._value
+
+    def topic(self) -> str | None:
+        return self._topic
+
+    def partition(self) -> int:
+        return self._partition
+
+    def offset(self) -> int:
+        return self._offset
+
+    def error(self) -> None:
+        return None
+
+
 ### Unimplemented base class
 
 
@@ -82,17 +106,17 @@ class TestBaseDBUnimplemented:
     def db(self) -> BaseDB:
         return BaseDB()
 
+    def test_session_not_implemented(self, db: BaseDB):
+        with pytest.raises(NotImplementedError):
+            db.session()
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "method, args",
         [
-            ("get_user", (1,)),
-            ("set_user", (make_user(),)),
-            ("get_system", ("sys-001",)),
-            ("set_system", (make_system(),)),
-            ("set_works_on", (1, "sys-001")),
-            ("get_user_systems", (make_user(),)),
-            ("get_system_engineers", (make_system(),)),
+            ("add_new_inbox_event", (None, make_inbox_event())),
+            ("get_inbox_events", (None,)),
+            ("mark_inbox_processed", (None, [1])),
             ("add_new_outbox_event", (None, make_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_event())),
@@ -116,6 +140,98 @@ class TestBaseDB:
     def db(self) -> BaseDB:
         raise NotImplementedError("Backend test classes must override the db fixture")
 
+    # --- Inbox ---
+
+    @pytest.mark.asyncio
+    async def test_inbox_add_and_get(self, db: BaseDB):
+        event = make_inbox_event()
+        with db.session() as session:
+            assert await db.add_new_inbox_event(session, event) is True
+            session.commit()
+        with db.session() as session:
+            assert await db.get_inbox_events(session) == [event]
+
+    @pytest.mark.asyncio
+    async def test_inbox_duplicate_id_is_skipped(self, db: BaseDB):
+        await store_inbox_events(db, 1)
+        redelivered = make_inbox_event(1)
+        redelivered.payload = {"body": "changed"}
+        with db.session() as session:
+            assert await db.add_new_inbox_event(session, redelivered) is False
+            session.commit()
+        with db.session() as session:
+            [stored] = await db.get_inbox_events(session, pending=False)
+        assert stored.payload == PAYLOAD  # the first delivery wins; nothing overwritten
+
+    @pytest.mark.asyncio
+    async def test_inbox_duplicate_does_not_spoil_the_batch(self, db: BaseDB):
+        # A duplicate in the middle of a transaction must not roll back its neighbours.
+        await store_inbox_events(db, 2)
+        with db.session() as session:
+            assert await db.add_new_inbox_event(session, make_inbox_event(1)) is True
+            assert await db.add_new_inbox_event(session, make_inbox_event(2)) is False
+            assert await db.add_new_inbox_event(session, make_inbox_event(3)) is True
+            session.commit()
+        with db.session() as session:
+            assert [e.id for e in await db.get_inbox_events(session)] == [1, 2, 3]
+
+    @pytest.mark.asyncio
+    async def test_inbox_null_payload(self, db: BaseDB):
+        event = InboxSchema(id=1, event_type="users.userChanged", payload=None)
+        with db.session() as session:
+            assert await db.add_new_inbox_event(session, event) is True
+            session.commit()
+        with db.session() as session:
+            [stored] = await db.get_inbox_events(session)
+        assert stored.payload is None
+
+    @pytest.mark.asyncio
+    async def test_inbox_not_committed_without_commit(self, db: BaseDB):
+        with db.session() as session:
+            await db.add_new_inbox_event(session, make_inbox_event())
+            # no commit: session closes and rolls back
+        with db.session() as session:
+            assert await db.get_inbox_events(session, pending=False) == []
+
+    @pytest.mark.asyncio
+    async def test_inbox_limit_oldest_first(self, db: BaseDB):
+        await store_inbox_events(db, 3, 1, 5, 2, 4)
+        with db.session() as session:
+            assert [e.id for e in await db.get_inbox_events(session, limit=2)] == [1, 2]
+
+    @pytest.mark.asyncio
+    async def test_inbox_empty(self, db: BaseDB):
+        with db.session() as session:
+            assert await db.get_inbox_events(session) == []
+
+    @pytest.mark.asyncio
+    async def test_mark_inbox_processed(self, db: BaseDB):
+        await store_inbox_events(db, 1, 2, 3)
+        before = datetime.now(UTC)
+        with db.session() as session:
+            assert await db.mark_inbox_processed(session, [1, 3]) is True
+            session.commit()
+        with db.session() as session:
+            pending = await db.get_inbox_events(session, pending=True)
+            everything = await db.get_inbox_events(session, pending=False)
+        assert [e.id for e in pending] == [2]
+        processed = {e.id: e.processed_ts for e in everything}
+        assert processed[2] is None
+        for i in (1, 3):
+            ts = processed[i]
+            assert ts is not None
+            # Must be stored as UTC: compare with an aware "now" (tolerates clock rounding).
+            assert before - timedelta(seconds=1) <= ts <= datetime.now(UTC) + timedelta(seconds=1)
+
+    @pytest.mark.asyncio
+    async def test_mark_inbox_processed_unknown_ids(self, db: BaseDB):
+        await store_inbox_events(db, 1)
+        with db.session() as session:
+            await db.mark_inbox_processed(session, [999])
+            await db.mark_inbox_processed(session, [])
+            session.commit()
+        with db.session() as session:
+            assert [e.id for e in await db.get_inbox_events(session)] == [1]
 
     # --- Outbox ---
 
@@ -132,7 +248,6 @@ class TestBaseDB:
     async def test_outbox_not_committed_without_commit(self, db: BaseDB):
         with db.session() as session:
             await db.add_new_outbox_event(session, make_event())
-            # no commit: session closes and rolls back
         with db.session() as session:
             assert await db.get_outbox_events(session) == []
 
@@ -170,72 +285,113 @@ class TestBaseDB:
         with db.session() as session:
             assert await db.update_outbox_event(session, make_event(999)) is False
 
-    # --- Relay (fake kafka producer) ---
+    # --- Consumer: process_message (fake kafka messages) ---
 
     @pytest.mark.asyncio
-    async def test_relay_marks_only_delivered(self, db: BaseDB):
+    async def test_consume_stores_message(self, db: BaseDB):
+        assert await process_message(db, FakeMessage(key=b"42")) is True  # type: ignore[arg-type]
         with db.session() as session:
-            for i in (1, 2, 3):
-                await db.add_new_outbox_event(session, make_event(i))
-            session.commit()
-
-        producer = FakeProducer(fail_keys={"2"})
-        assert await relay_batch(db, producer, 100, 1.0) == 2  # type: ignore[arg-type]
-        assert [m["key"] for m in producer.sent] == ["1", "2", "3"]
-
-        with db.session() as session:
-            pending = await db.get_outbox_events(session, pending=True)
-        assert [e.id for e in pending] == [2]  # failed one is retried next poll
-
-        # Next poll: kafka recovers, the leftover goes out.
-        producer.fail_keys.clear()
-        assert await relay_batch(db, producer, 100, 1.0) == 1  # type: ignore[arg-type]
-        with db.session() as session:
-            assert await db.get_outbox_events(session, pending=True) == []
+            [event] = await db.get_inbox_events(session)
+        assert event.id == 42  # from the message key, not the payload
+        assert event.event_type == "alerts.email"  # from the topic
+        assert event.payload == PAYLOAD
+        assert event.processed_ts is None
 
     @pytest.mark.asyncio
-    async def test_relay_empty_outbox(self, db: BaseDB):
-        producer = FakeProducer()
-        assert await relay_batch(db, producer, 100, 1.0) == 0  # type: ignore[arg-type]
-        assert producer.sent == []
+    async def test_consume_redelivery_is_handled_once(self, db: BaseDB):
+        message = FakeMessage(key=b"7")
+        assert await process_message(db, message) is True  # type: ignore[arg-type]
+        # Kafka redelivers (offset commit was lost): still "handled", so it gets committed.
+        assert await process_message(db, message) is True  # type: ignore[arg-type]
+        with db.session() as session:
+            assert len(await db.get_inbox_events(session, pending=False)) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("value", [b"null", None], ids=["json-null", "no-value"])
+    async def test_consume_empty_payload_is_valid(self, db: BaseDB, value: bytes | None):
+        # The relay sends json.dumps(None) == "null" for events without a payload.
+        assert await process_message(db, FakeMessage(value=value)) is True  # type: ignore[arg-type]
+        with db.session() as session:
+            [event] = await db.get_inbox_events(session)
+        assert event.payload is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "message",
+        [
+            FakeMessage(value=b"not json"),
+            FakeMessage(value=b"[1, 2]"),  # JSON, but not an object
+            FakeMessage(value=b"\xff\xfe"),  # not UTF-8
+            FakeMessage(key=None),
+            FakeMessage(key=b"abc"),  # id must be numeric
+            FakeMessage(key=b"\xff"),  # key not UTF-8
+            FakeMessage(topic=None),
+        ],
+        ids=["bad-json", "json-list", "bad-utf8-value", "no-key", "non-numeric-key",
+             "bad-utf8-key", "no-topic"],
+    )
+    async def test_consume_rejects_invalid(self, db: BaseDB, message: FakeMessage):
+        assert await process_message(db, message) is False  # type: ignore[arg-type]
+        with db.session() as session:
+            assert await db.get_inbox_events(session, pending=False) == []
 
 
-class FakeProducer:
-    """Stand-in for confluent_kafka.Producer: queues on produce, reports on flush."""
+### Consumer helpers (no DB)
 
-    def __init__(self, fail_keys: set[str] | None = None):
-        self.fail_keys: set[str] = fail_keys or set()
-        self.sent: list[dict] = []
-        self._queued: list[tuple[str, object]] = []
 
-    def produce(self, topic: str, key: str, value: str, on_delivery) -> None:
-        self.sent.append({"topic": topic, "key": key, "value": value})
-        self._queued.append((key, on_delivery))
+class FakeConsumer:
+    """Records seek() calls."""
 
-    def flush(self, timeout: float | None = None) -> int:
-        for key, cb in self._queued:
-            cb("simulated failure" if key in self.fail_keys else None, None)  # type: ignore[operator]
-        self._queued.clear()
-        return 0
+    def __init__(self):
+        self.seeks: list[TopicPartition] = []
+
+    def seek(self, tp: TopicPartition) -> None:
+        self.seeks.append(tp)
+
+
+class TestRewind:
+    def test_rewind_seeks_to_the_message(self):
+        consumer = FakeConsumer()
+        rewind_to(consumer, FakeMessage(partition=3, offset=17))  # type: ignore[arg-type]
+        [tp] = consumer.seeks
+        assert (tp.topic, tp.partition, tp.offset) == ("alerts.email", 3, 17)
+
+    def test_rewind_without_position_fails(self):
+        with pytest.raises(ValueError):
+            rewind_to(FakeConsumer(), FakeMessage(topic=None))  # type: ignore[arg-type]
 
 
 ### Schemas
 
 
-class TestUTCDateTime:
+class TestSchemas:
     def test_naive_is_assumed_utc(self):
-        user = make_user()
-        assert user.signup_ts == datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        event = make_inbox_event()
+        assert event.created_ts == datetime(2026, 1, 3, 12, 0, tzinfo=UTC)
 
     def test_aware_is_converted_to_utc(self):
-        user = UserSchema(
-            name="x",
-            signup_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
-            company=None,
+        event = InboxSchema(
+            id=1,
+            created_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
+            event_type="alerts.email",
+            payload=None,
         )
-        assert user.signup_ts is not None
-        assert user.signup_ts.tzinfo == UTC
-        assert user.signup_ts.hour == 12
+        assert event.created_ts.tzinfo == UTC
+        assert event.created_ts.hour == 12
+
+    def test_inbox_created_ts_defaults_to_now(self):
+        before = datetime.now(UTC)
+        event = InboxSchema(id=1, event_type="alerts.email", payload=None)
+        assert before <= event.created_ts <= datetime.now(UTC)
+
+    def test_inbox_id_is_required(self):
+        with pytest.raises(ValidationError):
+            InboxSchema(event_type="alerts.email", payload=None)  # type: ignore[call-arg]
+
+    def test_inbox_id_from_key_text(self):
+        # The consumer passes the decoded kafka key ("42"); it must become an int.
+        event = InboxSchema.model_validate({"id": "42", "event_type": "t", "payload": None})
+        assert event.id == 42
 
 
 ### Config / setup_db
@@ -247,11 +403,19 @@ class TestSettings:
     def test_reads_env(self, monkeypatch):
         monkeypatch.setenv("DB_BACKEND", "sqlite")
         monkeypatch.setenv("DATABASE_URL", "sqlite:///from-env.db")
-        monkeypatch.setenv("RELAY_BATCH_SIZE", "7")
+        monkeypatch.setenv("KAFKA_GROUP_ID", "notifier-test")
+        monkeypatch.setenv("KAFKA_TOPICS", '["alerts.email", "users.userChanged"]')
         settings = Settings(_env_file=None)  # type: ignore[call-arg]
         assert settings.db_backend == "sqlite"
         assert settings.database_url == "sqlite:///from-env.db"
-        assert settings.relay_batch_size == 7
+        assert settings.kafka_group_id == "notifier-test"
+        assert settings.kafka_topics == ["alerts.email", "users.userChanged"]
+
+    def test_default_topics_are_regex_subscriptions(self, monkeypatch):
+        monkeypatch.setenv("DB_BACKEND", "sqlite")
+        monkeypatch.delenv("KAFKA_TOPICS", raising=False)
+        settings = Settings(_env_file=None)  # type: ignore[call-arg]
+        assert settings.kafka_topics == [r"^alerts\..*", r"^users\..*"]
 
     def test_missing_backend_fails(self, monkeypatch):
         monkeypatch.delenv("DB_BACKEND", raising=False)
@@ -279,7 +443,7 @@ class TestSettings:
         settings = Settings(  # type: ignore[call-arg]
             _env_file=None,  # type: ignore[call-arg]
             db_backend="postgres",
-            database_url="postgresql+psycopg://user:pw@postgres:5432/app",
+            database_url="postgresql+psycopg://user:pw@notifier-postgres:5432/app",
         )
         database = setup_db(settings)
         assert isinstance(database, SQLDB)
@@ -294,10 +458,11 @@ class TestSQLiteDB(TestBaseDB):
     __test__ = True
 
     @pytest.fixture
-    def db(self, tmp_path) -> Iterator[BaseDB]:
+    def db(self, tmp_path) -> Iterator[SQLDB]:
         # Fresh file DB per test; never touches /code/data/app.db.
         database = SQLDB(f"sqlite:///{tmp_path / 'test.db'}")
         # Alembic owns the schema in deployment; tests build it straight from the models.
         sqlBase.metadata.create_all(database.engine)
         yield database
         database.engine.dispose()
+
