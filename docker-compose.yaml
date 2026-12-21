@@ -3,6 +3,9 @@ include:
   - path:
       - db/docker-compose.yaml
       - db_api.override.yaml
+  - path:
+      - notifier/docker-compose.yaml
+      - notifier.override.yaml
 services:
 
   nginx:
@@ -45,12 +48,12 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://kafka-broker:29092,CONTROLLER://kafka-broker:29093,PLAINTEXT_HOST://0.0.0.0:9092
       KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LOG_DIRS: /tmp/kraft-combined-logs
+      KAFKA_LOG_DIRS: /var/lib/kafka/data 
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
     networks:
       - app-network
     volumes:
-      - kafka_data:/tmp/kraft-combined-logs  
+      - kafka_data:/var/lib/kafka/data 
 
   init_kafka:
     image: apache/kafka:latest

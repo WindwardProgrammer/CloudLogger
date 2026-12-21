@@ -1,0 +1,9 @@
+# Overrides for services included from notifier/docker-compose.yaml.
+# Applied via the include entry in docker-compose.yaml.
+services:
+  notifier-consumer:
+    networks:
+      - app-network # reaches kafka-broker
+    depends_on:
+      kafka-broker:
+        condition: service_healthy

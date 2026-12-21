@@ -1,0 +1,75 @@
+# Notifier stack: inbox consumer, its own Postgres, and the one-shot migrator.
+# Included from the root docker-compose.yaml (with notifier.override.yaml, which
+# attaches the consumer to kafka). Names are prefixed with notifier- because
+# included projects share one namespace with db/: a second `postgres` service or
+# `pg_data` volume would collide with db/'s.
+services:
+
+  notifier-consumer:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: notifier_consumer
+    env_file:
+      - .env
+    networks:
+      - notifier_postgres_network
+    depends_on:
+      notifier-postgres:
+        condition: service_healthy
+      notifier-migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  notifier-postgres:
+    image: postgres:15.3-alpine
+    container_name: notifier_postgres
+    restart: always
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER_FILE: /run/secrets/notifier_db_user
+      POSTGRES_PASSWORD_FILE: /run/secrets/notifier_db_password
+    secrets:
+      - notifier_db_user
+      - notifier_db_password
+    healthcheck:
+      # $$ escapes compose interpolation, so the container's shell expands it.
+      test: ["CMD-SHELL", "pg_isready -U \"$$(cat /run/secrets/notifier_db_user)\" -d postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    volumes:
+      - notifier_pg_data:/var/lib/postgresql/data
+    networks:
+      - notifier_postgres_network
+
+  # One shot worker for migrating the notifier DB through alembic.
+  notifier-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: notifier_migrate
+    env_file:
+      - .env
+    networks:
+      - notifier_postgres_network
+    depends_on:
+      notifier-postgres:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+volumes:
+  notifier_pg_data:
+
+networks:
+  notifier_postgres_network:
+    driver: bridge
+
+secrets:
+  notifier_db_password:
+    file: ./secrets/postgres_password
+  notifier_db_user:
+    file: ./secrets/postgres_user
