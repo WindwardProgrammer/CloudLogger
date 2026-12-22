@@ -9,18 +9,20 @@ Email: Serving via in-house email address.
 
 
 listened-to channels:
-    users/
-            /userChanged
-            -> userSchema (update data)
-            /emailChanged
-            -> new Email (user allowed one total)
-            / phoneChanged 
-            -> new Phone # (user allowed one total currently)
-    alerts/
-            /email
-            -> list of emailSchema ( [userIDs], body)
-            /text
-                -> list of texts ( [userIDs], text < 255 char)
+    ```
+      alerts.
+            .email
+            -> { id: list[user_ids_to_transmit to],
+                message: "Your Message Here
+            }
+            .text
+                -> {
+                        id: list[user_ids],
+                        message: "your sms here"}
+            .webhook {
+                id: list[user_ids],
+                message: "your webhook message here"
+                }```
 
 
 pushed-to channels:

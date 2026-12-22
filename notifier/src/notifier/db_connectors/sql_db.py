@@ -9,11 +9,12 @@ tables. Tests create them directly from sqlBase.metadata."""
 from datetime import UTC, datetime
 
 import sqlalchemy as sa
-from notifier.db_connectors.base_db import BaseDB
-from notifier.models import EventSchema, InboxSchema
 from sqlalchemy.dialects import postgresql, sqlite
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from notifier.db_connectors.base_db import BaseDB
+from notifier.models import EventSchema, InboxSchema, deliverySchema
 
 
 class sqlBase(DeclarativeBase):
@@ -38,6 +39,29 @@ class Inbox(sqlBase):
     event_type: Mapped[str]
     payload: Mapped[dict | None] = mapped_column(sa.JSON().with_variant(JSONB, "postgresql"))  # event information; can be empty for events that don't require payload.
 
+
+class Delivery(sqlBase):
+    __tablename__ = "Delivery"
+    __table_args__ = (
+        # Expanding the same inbox event twice must not send the same alert twice.
+        sa.UniqueConstraint("inbox_id", "alert_type", "user_id", name="uq_delivery_inbox_type_user"),
+        # The senders look up deliveries by status and due time.
+        sa.Index("ix_delivery_status_next_attempt", "status", "next_attempt_ts"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    alert_type: Mapped[str]  # alertEnum value: which channel sends it
+    inbox_id: Mapped[int] = mapped_column(sa.ForeignKey("Inbox.id"))  # the event's payload holds the content
+    user_id: Mapped[str]
+    next_attempt_ts: Mapped[datetime]
+    lease_until: Mapped[datetime]
+    status: Mapped[str]  # statusEnum value
+
+
+def _insert_for(session: Session):
+    """The dialect's insert(), which supports ON CONFLICT DO NOTHING."""
+    return postgresql.insert if session.get_bind().dialect.name == "postgresql" else sqlite.insert
+
+
 class SQLDB(BaseDB):
     """A BaseDB implementation on SQLAlchemy; works with any SQLAlchemy URL."""
     db_name: str = "SQL"
@@ -57,9 +81,8 @@ class SQLDB(BaseDB):
         """Add an event to the inbox table. Caller commits.
         Returns False, adding nothing, if an event with this id is already stored.
         """
-        insert = postgresql.insert if session.get_bind().dialect.name == "postgresql" else sqlite.insert
         stmt = (
-            insert(Inbox)
+            _insert_for(session)(Inbox)
             .values(**event.model_dump())
             .on_conflict_do_nothing(index_elements=["id"])
             .returning(Inbox.id)
@@ -68,11 +91,17 @@ class SQLDB(BaseDB):
         return session.execute(stmt).scalar_one_or_none() is not None
 
     async def get_inbox_events(
-        self, session: Session, pending: bool = True, limit: int | None = 100
+        self,
+        session: Session,
+        pending: bool = True,
+        limit: int | None = 100,
+        event_types: list[str] | None = None,
     ) -> list[InboxSchema]:
-        """Events in the inbox, oldest first. If pending, only unprocessed ones.
-        Empty list if there are none."""
+        """Events in the inbox, oldest first. If pending, only unprocessed ones; if
+        event_types, only those types. Empty list if there are none."""
         query = session.query(Inbox)
+        if event_types is not None:
+            query = query.filter(Inbox.event_type.in_(event_types))
         if pending:
             # Note: SQLite ignores FOR UPDATE / SKIP LOCKED, so only run one relay.
             query = query.filter(Inbox.processed_ts == None).with_for_update(
@@ -86,6 +115,33 @@ class SQLDB(BaseDB):
         """Mark events in the inbox as processed. Caller commits."""
         session.query(Inbox).filter(Inbox.id.in_(ids)).update({"processed_ts": datetime.now(UTC)})
         return True
+
+    ### Delivery
+
+    async def add_new_delivery(self, session: Session, delivery: deliverySchema) -> bool:
+        """Add a delivery; the database assigns its id. Caller commits.
+        Returns False, adding nothing, if the same (inbox_id, alert_type, user_id)
+        is already stored."""
+        values = delivery.model_dump(exclude={"id"})
+        # Store the enums' plain string values.
+        values["alert_type"] = delivery.alert_type.value
+        values["status"] = delivery.status.value
+        stmt = (
+            _insert_for(session)(Delivery)
+            .values(**values)
+            .on_conflict_do_nothing(index_elements=["inbox_id", "alert_type", "user_id"])
+            .returning(Delivery.id)
+        )
+        return session.execute(stmt).scalar_one_or_none() is not None
+
+    async def get_deliveries(
+        self, session: Session, inbox_id: int | None = None
+    ) -> list[deliverySchema]:
+        """Deliveries, oldest first; only those created from inbox_id if given."""
+        query = session.query(Delivery)
+        if inbox_id is not None:
+            query = query.filter(Delivery.inbox_id == inbox_id)
+        return [deliverySchema.model_validate(d) for d in query.order_by(Delivery.id)]
 
     ### Outbox
     # These take a caller-owned Session and never commit: the caller decides the

@@ -12,6 +12,8 @@ never commits; the caller owns the transaction:
     add_new_inbox_event(session, event)             -> bool  (False if id already stored)
     get_inbox_events(session, pending, limit)       -> list[InboxSchema]
     mark_inbox_processed(session, ids)              -> bool
+    add_new_delivery(session, delivery)             -> bool  (False if already stored)
+    get_deliveries(session, inbox_id)               -> list[deliverySchema]
     add_new_outbox_event(session, event)            -> bool
     get_outbox_events(session, pending, limit)      -> list[EventSchema]
     update_outbox_event(session, event)             -> bool
@@ -23,12 +25,20 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 from confluent_kafka import TopicPartition
+from pydantic import ValidationError
+
 from notifier.common import Settings, setup_db
 from notifier.consumer import process_message, rewind_to
 from notifier.db_connectors.base_db import BaseDB
 from notifier.db_connectors.sql_db import SQLDB, sqlBase
-from notifier.models import EventSchema, InboxSchema
-from pydantic import ValidationError
+from notifier.main import ALERT_TYPES, build_deliveries, dispatch_batch
+from notifier.models import (
+    EventSchema,
+    InboxSchema,
+    alertEnum,
+    deliverySchema,
+    statusEnum,
+)
 
 ### Sample data
 
@@ -50,6 +60,48 @@ async def store_inbox_events(db: BaseDB, *ids: int) -> None:
         for i in ids:
             assert await db.add_new_inbox_event(session, make_inbox_event(i)) is True
         session.commit()
+
+
+EMAIL = alertEnum.ALERT_EMAIL.value
+SMS = alertEnum.ALERT_SMS.value
+ALERT_PAYLOAD = {"id": ["user-1", "user-2"], "body": "System down"}
+
+
+def make_alert(
+    id: int = 1, event_type: str = EMAIL, payload: dict | None = None
+) -> InboxSchema:
+    """An inbox event the dispatcher can turn into deliveries."""
+    return InboxSchema(
+        id=id,
+        created_ts=datetime(2026, 1, 3, 12, 0),
+        event_type=event_type,
+        payload=ALERT_PAYLOAD if payload is None else payload,
+    )
+
+
+async def store(db: BaseDB, *events: InboxSchema) -> None:
+    """Store these inbox events and commit."""
+    with db.session() as session:
+        for event in events:
+            assert await db.add_new_inbox_event(session, event) is True
+        session.commit()
+
+
+def make_delivery(
+    inbox_id: int = 1, user_id: str = "user-1", alert_type: alertEnum = alertEnum.ALERT_EMAIL
+) -> deliverySchema:
+    now = datetime(2026, 1, 3, 12, 0, tzinfo=UTC)
+    return deliverySchema(
+        alert_type=alert_type,
+        inbox_id=inbox_id,
+        user_id=user_id,
+        next_attempt_ts=now,
+        lease_until=now,
+        status=statusEnum.PENDING,
+    )
+
+
+DISPATCH_SETTINGS = Settings(db_backend="sqlite", dispatch_batch_size=100)
 
 
 def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
@@ -117,6 +169,8 @@ class TestBaseDBUnimplemented:
             ("add_new_inbox_event", (None, make_inbox_event())),
             ("get_inbox_events", (None,)),
             ("mark_inbox_processed", (None, [1])),
+            ("add_new_delivery", (None, make_delivery())),
+            ("get_deliveries", (None,)),
             ("add_new_outbox_event", (None, make_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_event())),
@@ -233,6 +287,66 @@ class TestBaseDB:
         with db.session() as session:
             assert [e.id for e in await db.get_inbox_events(session)] == [1]
 
+    @pytest.mark.asyncio
+    async def test_inbox_filter_by_event_type(self, db: BaseDB):
+        await store(db, make_alert(1, EMAIL), make_alert(2, "users.userChanged"), make_alert(3, SMS))
+        with db.session() as session:
+            alerts = await db.get_inbox_events(session, event_types=[EMAIL, SMS])
+            users = await db.get_inbox_events(session, event_types=["users.userChanged"])
+            none = await db.get_inbox_events(session, event_types=[])
+        assert [e.id for e in alerts] == [1, 3]
+        assert [e.id for e in users] == [2]
+        assert none == []
+
+    # --- Deliveries ---
+
+    @pytest.mark.asyncio
+    async def test_delivery_add_and_get(self, db: BaseDB):
+        await store(db, make_alert(1))
+        with db.session() as session:
+            assert await db.add_new_delivery(session, make_delivery(1, "user-1")) is True
+            assert await db.add_new_delivery(session, make_delivery(1, "user-2")) is True
+            session.commit()
+        with db.session() as session:
+            deliveries = await db.get_deliveries(session)
+        assert [(d.user_id, d.inbox_id) for d in deliveries] == [("user-1", 1), ("user-2", 1)]
+        first = deliveries[0]
+        assert first.id is not None  # assigned by the database
+        assert first.alert_type is alertEnum.ALERT_EMAIL  # read back as the enum
+        assert first.status is statusEnum.PENDING
+        assert first.next_attempt_ts == datetime(2026, 1, 3, 12, 0, tzinfo=UTC)
+
+    @pytest.mark.asyncio
+    async def test_delivery_duplicate_is_skipped(self, db: BaseDB):
+        await store(db, make_alert(1))
+        with db.session() as session:
+            assert await db.add_new_delivery(session, make_delivery(1, "user-1")) is True
+            assert await db.add_new_delivery(session, make_delivery(1, "user-1")) is False
+            # Same user, different channel: a separate delivery.
+            sms = make_delivery(1, "user-1", alertEnum.ALERT_SMS)
+            assert await db.add_new_delivery(session, sms) is True
+            session.commit()
+        with db.session() as session:
+            assert len(await db.get_deliveries(session)) == 2
+
+    @pytest.mark.asyncio
+    async def test_delivery_filter_by_inbox_id(self, db: BaseDB):
+        await store(db, make_alert(1), make_alert(2))
+        with db.session() as session:
+            await db.add_new_delivery(session, make_delivery(1))
+            await db.add_new_delivery(session, make_delivery(2))
+            session.commit()
+        with db.session() as session:
+            assert [d.inbox_id for d in await db.get_deliveries(session, inbox_id=2)] == [2]
+
+    @pytest.mark.asyncio
+    async def test_delivery_not_committed_without_commit(self, db: BaseDB):
+        await store(db, make_alert(1))
+        with db.session() as session:
+            await db.add_new_delivery(session, make_delivery(1))
+        with db.session() as session:
+            assert await db.get_deliveries(session) == []
+
     # --- Outbox ---
 
     @pytest.mark.asyncio
@@ -334,6 +448,113 @@ class TestBaseDB:
         assert await process_message(db, message) is False  # type: ignore[arg-type]
         with db.session() as session:
             assert await db.get_inbox_events(session, pending=False) == []
+
+
+    # --- Dispatcher: dispatch_batch ---
+
+    @pytest.mark.asyncio
+    async def test_dispatch_creates_deliveries_and_marks_processed(self, db: BaseDB):
+        await store(db, make_alert(1, EMAIL), make_alert(2, SMS, {"id": ["user-3"]}))
+        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 2
+        with db.session() as session:
+            deliveries = await db.get_deliveries(session)
+            pending = await db.get_inbox_events(session)
+        assert [(d.inbox_id, d.alert_type, d.user_id) for d in deliveries] == [
+            (1, alertEnum.ALERT_EMAIL, "user-1"),
+            (1, alertEnum.ALERT_EMAIL, "user-2"),
+            (2, alertEnum.ALERT_SMS, "user-3"),
+        ]
+        assert pending == []
+
+    @pytest.mark.asyncio
+    async def test_dispatch_nothing_pending(self, db: BaseDB):
+        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 0
+
+    @pytest.mark.asyncio
+    async def test_dispatch_leaves_non_alert_events_pending(self, db: BaseDB):
+        await store(db, make_alert(1, "users.userChanged"), make_alert(2, EMAIL))
+        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 1
+        with db.session() as session:
+            assert [e.id for e in await db.get_inbox_events(session)] == [1]
+
+    @pytest.mark.asyncio
+    async def test_dispatch_marks_invalid_alert_processed(self, db: BaseDB):
+        await store(db, make_alert(1, EMAIL, {"body": "no recipients"}), make_alert(2, EMAIL))
+        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 2
+        with db.session() as session:
+            assert await db.get_inbox_events(session) == []
+            assert {d.inbox_id for d in await db.get_deliveries(session)} == {2}
+
+    @pytest.mark.asyncio
+    async def test_dispatch_duplicate_recipients_deliver_once(self, db: BaseDB):
+        await store(db, make_alert(1, EMAIL, {"id": ["user-1", "user-1"]}))
+        await dispatch_batch(db, DISPATCH_SETTINGS)
+        with db.session() as session:
+            assert len(await db.get_deliveries(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_dispatch_respects_batch_size(self, db: BaseDB):
+        await store(db, make_alert(1), make_alert(2), make_alert(3))
+        settings = Settings(db_backend="sqlite", dispatch_batch_size=2)
+        assert await dispatch_batch(db, settings) == 2
+        assert await dispatch_batch(db, settings) == 1
+        assert await dispatch_batch(db, settings) == 0
+
+    @pytest.mark.asyncio
+    async def test_dispatch_failure_commits_nothing(self, db: BaseDB, monkeypatch):
+        await store(db, make_alert(1))
+        calls = 0
+
+        async def fail_second(session, delivery):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                raise RuntimeError("DB went away")
+            return await type(db).add_new_delivery(db, session, delivery)
+
+        monkeypatch.setattr(db, "add_new_delivery", fail_second)
+        with pytest.raises(RuntimeError):
+            await dispatch_batch(db, DISPATCH_SETTINGS)
+        monkeypatch.undo()
+        with db.session() as session:
+            assert await db.get_deliveries(session) == []  # first delivery rolled back
+            assert [e.id for e in await db.get_inbox_events(session)] == [1]  # still pending
+        # The retry picks the event up again and completes it.
+        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 1
+
+
+### Dispatcher helpers (no DB)
+
+
+class TestBuildDeliveries:
+    def test_one_delivery_per_recipient(self):
+        deliveries = build_deliveries(make_alert(5, SMS))
+        assert deliveries is not None
+        assert [d.user_id for d in deliveries] == ["user-1", "user-2"]
+        for d in deliveries:
+            assert d.inbox_id == 5
+            assert d.alert_type is alertEnum.ALERT_SMS
+            assert d.status is statusEnum.PENDING
+            assert d.next_attempt_ts <= datetime.now(UTC)  # due now
+
+    def test_alert_types_match_enum(self):
+        assert set(ALERT_TYPES) == {a.value for a in alertEnum}
+
+    @pytest.mark.parametrize(
+        "event",
+        [
+            make_alert(event_type="users.userChanged"),
+            InboxSchema(id=1, event_type=EMAIL, payload=None),
+            make_alert(payload={"body": "no id"}),
+            make_alert(payload={"id": []}),
+            make_alert(payload={"id": "user-1"}),  # a string, not a list
+            make_alert(payload={"id": [1, 2]}),  # not strings
+            make_alert(payload={"id": [None]}),
+        ],
+        ids=["not-alert", "no-payload", "no-id", "empty-list", "string-id", "int-ids", "null-id"],
+    )
+    def test_invalid_events(self, event: InboxSchema):
+        assert build_deliveries(event) is None
 
 
 ### Consumer helpers (no DB)

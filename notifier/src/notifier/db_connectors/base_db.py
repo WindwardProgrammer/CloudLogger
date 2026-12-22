@@ -8,7 +8,7 @@
 """
 from typing import Any
 
-from notifier.models import EventSchema, InboxSchema
+from notifier.models import EventSchema, InboxSchema, deliverySchema
 
 
 class BaseDB:
@@ -23,10 +23,15 @@ class BaseDB:
         raise NotImplementedError(f"{self.db_name}: Base Method add_new_inbox_event called!")
 
     async def get_inbox_events(
-        self, session: Any, pending: bool = True, limit: int | None = 100
+        self,
+        session: Any,
+        pending: bool = True,
+        limit: int | None = 100,
+        event_types: list[str] | None = None,
     ) -> list[InboxSchema]:
         """Events in the inbox table, oldest first.
         If pending is True, only returns events that have not been processed yet.
+        If event_types is given, only returns events of those types.
         Empty list if no events.
         """
         raise NotImplementedError(f"{self.db_name}: Base Method get_inbox_events called!")
@@ -35,6 +40,21 @@ class BaseDB:
         """Set processed_ts to now (UTC) on the inbox events with these ids.
         Unknown ids are ignored. Caller commits."""
         raise NotImplementedError(f"{self.db_name}: Base Method mark_inbox_processed called!")
+
+    ### Delivery table
+    # One row per (inbox event, channel, recipient): the work the senders pick up.
+
+    async def add_new_delivery(self, session: Any, delivery: deliverySchema) -> bool:
+        """Add a delivery; its id is assigned by the database. Caller commits.
+        Returns False, adding nothing, if a delivery for the same inbox event, alert
+        type and user is already stored."""
+        raise NotImplementedError(f"{self.db_name}: Base Method add_new_delivery called!")
+
+    async def get_deliveries(
+        self, session: Any, inbox_id: int | None = None
+    ) -> list[deliverySchema]:
+        """Deliveries, oldest first; only those created from inbox_id if given."""
+        raise NotImplementedError(f"{self.db_name}: Base Method get_deliveries called!")
 
     ### Outbox table
     # Outbox methods take a backend-specific session (from self.session()) and do not

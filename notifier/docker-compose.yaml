@@ -1,4 +1,4 @@
-# Notifier stack: inbox consumer, its own Postgres, and the one-shot migrator.
+# Notifier stack: inbox consumer, dispatcher, their own Postgres, and the one-shot migrator.
 # Included from the root docker-compose.yaml (with notifier.override.yaml, which
 # attaches the consumer to kafka). Names are prefixed with notifier- because
 # included projects share one namespace with db/: a second `postgres` service or
@@ -19,6 +19,25 @@ services:
         condition: service_healthy
       notifier-migrate:
         condition: service_completed_successfully
+    restart: unless-stopped
+
+  # Turns alert events in the inbox into deliveries. Talks only to Postgres, so it
+  # needs no kafka network.
+  notifier-dispatcher:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: notifier_dispatcher
+    env_file:
+      - .env
+    networks:
+      - notifier_postgres_network
+    depends_on:
+      notifier-postgres:
+        condition: service_healthy
+      notifier-migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "notifier.main"]
     restart: unless-stopped
 
   notifier-postgres:

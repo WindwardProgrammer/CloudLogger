@@ -28,8 +28,21 @@ class eventEnum(StrEnum):
     USER_DELETED = "user_deleted"
 
 class alertEnum(StrEnum):
-    ALERT_SMS = "alert_sms"
-    ALERT_EMAIL = "alert_email"
+    # Values are the kafka topic names (= inbox event_type). Topics can't contain "/".
+    ALERT_SMS = "alerts.sms"
+    ALERT_EMAIL = "alerts.email"
+    ALERT_WEBHOOK = "alerts.webhook"
+
+class statusEnum(StrEnum):
+    # Delivery lifecycle:
+    #   PENDING -> SENDING -> SENT
+    #                      -> RETRY -> SENDING ...   (temporary failure; due at next_attempt_ts)
+    #                      -> FAILURE_PERMANENT      (bad address, or out of attempts)
+    PENDING = "pending"  # created by the dispatcher; never tried
+    SENDING = "sending"  # claimed by a sender until lease_until; due again once that passes
+    SENT = "sent"
+    RETRY = "retry"
+    FAILURE_PERMANENT = "failure"
 
 class deliverySchema(BaseModel):
     ### Delivery schema; tracks alerts to users and whether they've finished.
@@ -39,12 +52,13 @@ class deliverySchema(BaseModel):
         title="ID of the delivery",
         description="Assigned by the database on creation; None until stored.",
     )
-    contact_info: str # phone number or email address of the recipient
-    type: alertEnum
-    sent_ts: UTCDateTime | None # timestamp when the alert was sent; None if not sent yet.
-    retries: int = 0 # number of retries attempted; starts at 0 and increments with each retry.
-    delivery_status: str = "pending" # status of the delivery; can be "pending", "sent", or "failed".
-    payload: dict # Alert information passed to the provider
+    alert_type: alertEnum # determine what channel to use
+    inbox_id: int # inbox message that created this delivery
+    user_id: str # unique ID for delivery, i.e email address, phone number, webkhook URL
+    next_attempt_ts: UTCDateTime
+    lease_until: UTCDateTime
+    status: statusEnum
+
 
 class EventSchema(BaseModel):
     ## Kafka event schema; for transmitting events onto the broker. 
@@ -63,3 +77,4 @@ class InboxSchema(BaseModel):
     processed_ts: UTCDateTime | None = None # None when not processed; timestamp once processed.
     event_type: str
     payload: dict | None # event information; can be empty for events that don't require payload.
+

@@ -41,6 +41,11 @@ class Settings(BaseSettings):
     consumer_poll_timeout_s: float = 1.0
     consumer_retry_backoff_s: float = 5.0  # wait after a failed batch before re-reading it
 
+    ### Dispatcher (inbox -> deliveries)
+    dispatch_batch_size: int = 100
+    dispatch_poll_interval_s: float = 1.0  # wait when the inbox has no pending alerts
+    dispatch_retry_backoff_s: float = 5.0  # wait after a failed batch before retrying it
+
 
 @lru_cache
 def get_settings() -> Settings:
