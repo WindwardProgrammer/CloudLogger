@@ -8,6 +8,7 @@ jobs:
         runs-on: ubuntu-latest
         outputs:
             db: ${{ steps.filter.outputs.db }}
+            notifier: ${{ steps.filter.outputs.notifier }}
         steps:
             - uses: actions/checkout@v4
             - uses: dorny/paths-filter@v3
@@ -16,6 +17,8 @@ jobs:
                 filters: |
                     db: 
                         - "db/**"
+                    notifier:
+                        - "notifier/**"
 
     test-db:
         # path: db/*
@@ -36,15 +39,60 @@ jobs:
                 mkdir -p secrets
                 printf '%s' "$PG_USER"          > secrets/postgres_user
                 printf '%s' "$PG_PASSWORD"      > secrets/postgres_password
-                cat > .env <<eof
+                cat > .env <<EOF
                 DB_BACKEND = postgres
                 DATABASE_URL = postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@postgres:5432/postgres
                 EOF
 
-
-            - run: docker compose -f docker-compose.yaml  up -d --build --wait db_api
-            - run: docker exec -t db_api uv run pytest
+            # db_api waits for the migrate service, so this also applies the
+            # migrations (alembic upgrade head) to real Postgres.
+            - name: compose up (runs migrations)
+              run: docker compose -f docker-compose.yaml  up -d --build --wait db_api
+            - name: models match migrations
+              run: docker compose run --rm --no-deps migrate alembic check
+            - name: tests
+              run: docker exec -t db_api uv run pytest
             - if: failure()
               run: docker compose logs 
+            - if: always()
+              run: docker compose down -v --remove-orphans
+
+    test-notifier:
+        # path: notifier/*
+        needs: changes
+        if: ${{ needs.changes.outputs.notifier == 'true'}}
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: ./notifier/
+        steps:
+            - uses: actions/checkout@v4
+            - uses: astral-sh/setup-uv@v6
+
+            # Unit + contract tests run on SQLite: no containers needed.
+            - name: tests
+              run: uv run pytest
+
+            - name: create DB info
+              run: |
+                PG_USER=ci_user
+                PG_PASSWORD="$(openssl rand -hex 16)"
+                echo "::add-mask::$PG_PASSWORD"
+                mkdir -p secrets
+                printf '%s' "$PG_USER"          > secrets/postgres_user
+                printf '%s' "$PG_PASSWORD"      > secrets/postgres_password
+                cat > .env <<EOF
+                DB_BACKEND = postgres
+                DATABASE_URL = postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@notifier-postgres:5432/postgres
+                EOF
+
+            # The migrations against real Postgres: apply them (starts notifier-postgres
+            # first), then check the models and migrations still match.
+            - name: migrate
+              run: docker compose run --rm --build notifier-migrate
+            - name: models match migrations
+              run: docker compose run --rm notifier-migrate alembic check
+            - if: failure()
+              run: docker compose logs
             - if: always()
               run: docker compose down -v --remove-orphans
