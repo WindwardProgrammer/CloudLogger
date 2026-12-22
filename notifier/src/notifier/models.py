@@ -58,6 +58,13 @@ class deliverySchema(BaseModel):
     next_attempt_ts: UTCDateTime
     lease_until: UTCDateTime
     status: statusEnum
+    attempts: int = 0  # send attempts so far; incremented when a sender claims it
+
+
+class ClaimedDelivery(BaseModel):
+    ## A delivery claimed for sending, with what the sender needs to send it.
+    delivery: deliverySchema
+    payload: dict | None  # the inbox event's payload (alert body etc.); None if missing
 
 
 class EventSchema(BaseModel):

@@ -6,7 +6,7 @@ Currently written with synchronous SQLAlchemy; A later rewrite will move to asyn
 The schema is owned by Alembic (`alembic upgrade head`); this module never creates
 tables. Tests create them directly from sqlBase.metadata."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import sqlalchemy as sa
 from sqlalchemy.dialects import postgresql, sqlite
@@ -14,7 +14,13 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from notifier.db_connectors.base_db import BaseDB
-from notifier.models import EventSchema, InboxSchema, deliverySchema
+from notifier.models import (
+    ClaimedDelivery,
+    EventSchema,
+    InboxSchema,
+    deliverySchema,
+    statusEnum,
+)
 
 
 class sqlBase(DeclarativeBase):
@@ -55,6 +61,7 @@ class Delivery(sqlBase):
     next_attempt_ts: Mapped[datetime]
     lease_until: Mapped[datetime]
     status: Mapped[str]  # statusEnum value
+    attempts: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 def _insert_for(session: Session):
@@ -142,6 +149,63 @@ class SQLDB(BaseDB):
         if inbox_id is not None:
             query = query.filter(Delivery.inbox_id == inbox_id)
         return [deliverySchema.model_validate(d) for d in query.order_by(Delivery.id)]
+
+    async def claim_deliveries(
+        self, session: Session, limit: int, lease_s: float
+    ) -> list[ClaimedDelivery]:
+        """Claim up to `limit` due deliveries, with their inbox payloads (see BaseDB).
+        Caller commits."""
+        now = datetime.now(UTC)
+        due = sa.or_(
+            sa.and_(
+                Delivery.status.in_([statusEnum.PENDING.value, statusEnum.RETRY.value]),
+                Delivery.next_attempt_ts <= now,
+            ),
+            # A sender claimed it and never recorded a result (crashed, killed).
+            sa.and_(Delivery.status == statusEnum.SENDING.value, Delivery.lease_until <= now),
+        )
+        # Outer join: a delivery whose inbox row is gone still gets claimed (payload
+        # None) and failed, rather than sitting unclaimable forever.
+        # FOR UPDATE OF Delivery: lock only the delivery rows. A plain FOR UPDATE would
+        # also lock the joined inbox rows, which the dispatcher reads with SKIP LOCKED.
+        # Note: SQLite ignores FOR UPDATE / SKIP LOCKED; only one claimer per SQLite DB.
+        rows = (
+            session.query(Delivery, Inbox.payload)
+            .outerjoin(Inbox, Delivery.inbox_id == Inbox.id)
+            .filter(due)
+            .order_by(Delivery.next_attempt_ts, Delivery.id)
+            .limit(limit)
+            .with_for_update(skip_locked=True, of=Delivery)
+            .all()
+        )
+        lease_until = now + timedelta(seconds=lease_s)
+        for delivery, _ in rows:
+            delivery.status = statusEnum.SENDING.value
+            delivery.lease_until = lease_until
+            delivery.attempts += 1
+        session.flush()
+        return [
+            ClaimedDelivery(delivery=deliverySchema.model_validate(delivery), payload=payload)
+            for delivery, payload in rows
+        ]
+
+    async def record_delivery_result(
+        self,
+        session: Session,
+        delivery_id: int,
+        status: statusEnum,
+        next_attempt_ts: datetime | None = None,
+    ) -> bool:
+        """Set a claimed delivery's outcome (see BaseDB). Caller commits."""
+        values: dict = {"status": status.value}
+        if next_attempt_ts is not None:
+            values["next_attempt_ts"] = next_attempt_ts
+        updated = (
+            session.query(Delivery)
+            .filter(Delivery.id == delivery_id, Delivery.status == statusEnum.SENDING.value)
+            .update(values)
+        )
+        return updated > 0
 
     ### Outbox
     # These take a caller-owned Session and never commit: the caller decides the

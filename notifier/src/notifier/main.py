@@ -1,9 +1,12 @@
 """
 main.py
 
-Notifier service: dispatcher.
-Turns alert events in the inbox into deliveries: one row per recipient, which the
-senders (later, a thread pool) pick up and send.
+Notifier service: dispatcher + sender pool, in one process.
+- Dispatcher: turns alert events in the inbox into deliveries, one row per recipient.
+- Senders: a thread pool that claims due deliveries and sends them
+  (see senders/sender.py for the claim -> send -> record steps).
+Both run as loops on this process's event loop and meet only through the database,
+so the senders can move to their own container later without code changes.
 
 Run as its own process/container:  python -m notifier.main
 
@@ -25,6 +28,10 @@ from pydantic import ValidationError
 from notifier.common import Settings, get_settings, setup_db
 from notifier.db_connectors.base_db import BaseDB
 from notifier.models import InboxSchema, alertEnum, deliverySchema, statusEnum
+from notifier.senders.graph_mail import GraphMailSender
+from notifier.senders.sender import Sender, SenderPool
+from notifier.senders.twilio import TwilioSender
+from notifier.senders.webhook import WebhookSender
 
 ALERT_TYPES: list[str] = [a.value for a in alertEnum]
 
@@ -44,7 +51,6 @@ def build_deliveries(event: InboxSchema) -> list[deliverySchema] | None:
         return None
 
     user_ids = event.payload.get("id")
-    # A bare string would be iterated character by character, so require a list.
     if not isinstance(user_ids, list) or not user_ids:
         print(f"Alert {event.id} has no recipient list in payload['id']: {user_ids!r}")
         return None
@@ -103,9 +109,55 @@ async def dispatch_batch(db: BaseDB, settings: Settings) -> int:
     return len(events)
 
 
+def build_senders(settings: Settings) -> dict[alertEnum, Sender]:
+    """One driver per channel."""
+    senders: list[Sender] = [
+        WebhookSender(timeout_s=settings.webhook_timeout_s),
+        TwilioSender(),  # stub
+        GraphMailSender(),  # stub
+    ]
+    return {s.alert_type: s for s in senders}
+
+
+async def wait_or_stop(stop: asyncio.Event, seconds: float) -> None:
+    """Sleep, but wake early on shutdown."""
+    try:
+        await asyncio.wait_for(stop.wait(), timeout=seconds)
+    except TimeoutError:
+        pass
+
+
+async def dispatch_loop(db: BaseDB, settings: Settings, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            handled = await dispatch_batch(db, settings)
+        except Exception as e:  # noqa: BLE001 # DB down etc.: keep the dispatcher alive.
+            print(f"Dispatch failed, retrying in {settings.dispatch_retry_backoff_s}s: {e!r}")
+            await wait_or_stop(stop, settings.dispatch_retry_backoff_s)
+            continue
+
+        if handled == 0:
+            await wait_or_stop(stop, settings.dispatch_poll_interval_s)
+        # A full or partial batch: go straight back for more.
+
+
+async def sender_loop(pool: SenderPool, settings: Settings, stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            started = await pool.claim_and_submit()
+        except Exception as e:  # noqa: BLE001 # DB down etc.: keep claiming.
+            print(f"Claiming deliveries failed, retrying in {settings.dispatch_retry_backoff_s}s: {e!r}")
+            await wait_or_stop(stop, settings.dispatch_retry_backoff_s)
+            continue
+
+        if started == 0:  # nothing due, or every worker busy
+            await wait_or_stop(stop, settings.sender_claim_interval_s)
+
+
 async def main() -> None:
     settings = get_settings()
     db: BaseDB = setup_db(settings)
+    pool = SenderPool(db, build_senders(settings), settings)
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -115,24 +167,15 @@ async def main() -> None:
         except NotImplementedError:  # Windows dev boxes; the container is Linux.
             pass
 
-    async def wait(seconds: float) -> None:
-        """Sleep, but wake early on shutdown."""
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=seconds)
-        except TimeoutError:
-            pass
-
-    while not stop.is_set():
-        try:
-            handled = await dispatch_batch(db, settings)
-        except Exception as e:  # noqa: BLE001 # DB down etc.: keep the dispatcher alive.
-            print(f"Dispatch failed, retrying in {settings.dispatch_retry_backoff_s}s: {e!r}")
-            await wait(settings.dispatch_retry_backoff_s)
-            continue
-
-        if handled == 0:
-            await wait(settings.dispatch_poll_interval_s)
-        # A full or partial batch: go straight back for more.
+    try:
+        await asyncio.gather(
+            dispatch_loop(db, settings, stop),
+            sender_loop(pool, settings, stop),
+        )
+    finally:
+        # Let in-flight sends finish and record, so they aren't sent again after a
+        # restart. Off the event loop so the wait doesn't block it.
+        await asyncio.to_thread(pool.shutdown, True)
 
 
 if __name__ == "__main__":

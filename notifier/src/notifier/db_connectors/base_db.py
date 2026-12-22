@@ -8,7 +8,7 @@
 """
 from typing import Any
 
-from notifier.models import EventSchema, InboxSchema, deliverySchema
+from notifier.models import ClaimedDelivery, EventSchema, InboxSchema, deliverySchema
 
 
 class BaseDB:
@@ -55,6 +55,30 @@ class BaseDB:
     ) -> list[deliverySchema]:
         """Deliveries, oldest first; only those created from inbox_id if given."""
         raise NotImplementedError(f"{self.db_name}: Base Method get_deliveries called!")
+
+    async def claim_deliveries(
+        self, session: Any, limit: int, lease_s: float
+    ) -> list[ClaimedDelivery]:
+        """Claim up to `limit` due deliveries for sending, oldest due first. Caller commits.
+
+        Due: PENDING or RETRY with next_attempt_ts in the past, or SENDING whose lease
+        has expired (its sender died). Claimed rows become SENDING with lease_until
+        now + lease_s and attempts + 1. Rows locked by another claimer are skipped.
+        Returns each claimed delivery (as it is after the claim) with its inbox event's
+        payload, so the sender needs no further reads. Only delivery rows are locked."""
+        raise NotImplementedError(f"{self.db_name}: Base Method claim_deliveries called!")
+
+    async def record_delivery_result(
+        self,
+        session: Any,
+        delivery_id: int,
+        status: Any,
+        next_attempt_ts: Any = None,
+    ) -> bool:
+        """Set a claimed delivery's outcome (status, and next_attempt_ts for a RETRY).
+        Only applies while the delivery is still SENDING; returns False otherwise
+        (unknown id, or already recorded). Caller commits."""
+        raise NotImplementedError(f"{self.db_name}: Base Method record_delivery_result called!")
 
     ### Outbox table
     # Outbox methods take a backend-specific session (from self.session()) and do not

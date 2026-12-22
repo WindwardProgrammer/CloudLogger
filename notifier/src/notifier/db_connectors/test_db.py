@@ -14,6 +14,8 @@ never commits; the caller owns the transaction:
     mark_inbox_processed(session, ids)              -> bool
     add_new_delivery(session, delivery)             -> bool  (False if already stored)
     get_deliveries(session, inbox_id)               -> list[deliverySchema]
+    claim_deliveries(session, limit, lease_s)       -> list[ClaimedDelivery]
+    record_delivery_result(session, id, status, ts) -> bool  (False unless SENDING)
     add_new_outbox_event(session, event)            -> bool
     get_outbox_events(session, pending, limit)      -> list[EventSchema]
     update_outbox_event(session, event)             -> bool
@@ -171,6 +173,8 @@ class TestBaseDBUnimplemented:
             ("mark_inbox_processed", (None, [1])),
             ("add_new_delivery", (None, make_delivery())),
             ("get_deliveries", (None,)),
+            ("claim_deliveries", (None, 1, 60.0)),
+            ("record_delivery_result", (None, 1, statusEnum.SENT)),
             ("add_new_outbox_event", (None, make_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_event())),
@@ -346,6 +350,119 @@ class TestBaseDB:
             await db.add_new_delivery(session, make_delivery(1))
         with db.session() as session:
             assert await db.get_deliveries(session) == []
+
+    # --- Deliveries: claim / record ---
+
+    async def _store_deliveries(self, db: BaseDB, *deliveries: deliverySchema) -> None:
+        await store(db, make_alert(1))
+        with db.session() as session:
+            for d in deliveries:
+                assert await db.add_new_delivery(session, d) is True
+            session.commit()
+
+    @pytest.mark.asyncio
+    async def test_claim_marks_sending(self, db: BaseDB):
+        await self._store_deliveries(db, make_delivery(user_id="a"), make_delivery(user_id="b"))
+        before = datetime.now(UTC)
+        with db.session() as session:
+            claimed = await db.claim_deliveries(session, limit=10, lease_s=60)
+            session.commit()
+        assert [c.delivery.user_id for c in claimed] == ["a", "b"]
+        for c in claimed:
+            assert c.payload == ALERT_PAYLOAD  # joined from the inbox event
+            d = c.delivery
+            assert d.status is statusEnum.SENDING
+            assert d.attempts == 1
+            assert d.lease_until >= before + timedelta(seconds=59)
+        with db.session() as session:
+            assert all(d.status is statusEnum.SENDING for d in await db.get_deliveries(session))
+            # Leased: nothing left to claim.
+            assert await db.claim_deliveries(session, limit=10, lease_s=60) == []
+
+    @pytest.mark.asyncio
+    async def test_claim_respects_limit(self, db: BaseDB):
+        await self._store_deliveries(db, *(make_delivery(user_id=u) for u in "abc"))
+        with db.session() as session:
+            assert len(await db.claim_deliveries(session, limit=2, lease_s=60)) == 2
+            session.commit()
+        with db.session() as session:
+            assert [c.delivery.user_id for c in await db.claim_deliveries(session, 10, 60)] == ["c"]
+
+    @pytest.mark.asyncio
+    async def test_claim_skips_not_yet_due_and_finished(self, db: BaseDB):
+        later = make_delivery(user_id="later")
+        later.status = statusEnum.RETRY
+        later.next_attempt_ts = datetime.now(UTC) + timedelta(hours=1)
+        sent = make_delivery(user_id="sent")
+        sent.status = statusEnum.SENT
+        failed = make_delivery(user_id="failed")
+        failed.status = statusEnum.FAILURE_PERMANENT
+        due_retry = make_delivery(user_id="due")
+        due_retry.status = statusEnum.RETRY
+        await self._store_deliveries(db, later, sent, failed, due_retry)
+        with db.session() as session:
+            assert [c.delivery.user_id for c in await db.claim_deliveries(session, 10, 60)] == ["due"]
+
+    @pytest.mark.asyncio
+    async def test_claim_takes_back_expired_lease(self, db: BaseDB):
+        await self._store_deliveries(db, make_delivery())
+        with db.session() as session:
+            await db.claim_deliveries(session, 10, lease_s=0)  # expires at once
+            session.commit()
+        with db.session() as session:
+            [again] = await db.claim_deliveries(session, 10, lease_s=60)
+        assert again.delivery.attempts == 2
+
+    @pytest.mark.asyncio
+    async def test_claim_payload_per_inbox_event(self, db: BaseDB):
+        await store(db, make_alert(1), make_alert(2, payload={"id": ["x"], "body": "two"}))
+        with db.session() as session:
+            await db.add_new_delivery(session, make_delivery(1, "a"))
+            await db.add_new_delivery(session, make_delivery(2, "b"))
+            session.commit()
+        with db.session() as session:
+            claimed = await db.claim_deliveries(session, 10, 60)
+        assert {c.delivery.inbox_id: c.payload["body"] for c in claimed if c.payload} == {
+            1: "System down", 2: "two"
+        }
+
+    @pytest.mark.asyncio
+    async def test_claim_not_committed_without_commit(self, db: BaseDB):
+        await self._store_deliveries(db, make_delivery())
+        with db.session() as session:
+            await db.claim_deliveries(session, 10, 60)
+        with db.session() as session:
+            [d] = await db.get_deliveries(session)
+        assert d.status is statusEnum.PENDING and d.attempts == 0
+
+    @pytest.mark.asyncio
+    async def test_record_result(self, db: BaseDB):
+        await self._store_deliveries(db, make_delivery(user_id="a"), make_delivery(user_id="b"))
+        retry_at = datetime(2030, 1, 1, tzinfo=UTC)
+        with db.session() as session:
+            a, b = (c.delivery for c in await db.claim_deliveries(session, 10, 60))
+            assert a.id is not None and b.id is not None
+            assert await db.record_delivery_result(session, a.id, statusEnum.SENT) is True
+            assert await db.record_delivery_result(session, b.id, statusEnum.RETRY, retry_at) is True
+            session.commit()
+        with db.session() as session:
+            a, b = await db.get_deliveries(session)
+        assert a.status is statusEnum.SENT
+        assert b.status is statusEnum.RETRY and b.next_attempt_ts == retry_at
+
+    @pytest.mark.asyncio
+    async def test_record_only_while_sending(self, db: BaseDB):
+        await self._store_deliveries(db, make_delivery())
+        with db.session() as session:
+            [d] = await db.get_deliveries(session)
+            assert d.id is not None
+            # Never claimed: PENDING, so nothing to record.
+            assert await db.record_delivery_result(session, d.id, statusEnum.SENT) is False
+            assert await db.record_delivery_result(session, 999, statusEnum.SENT) is False
+            await db.claim_deliveries(session, 10, 60)
+            assert await db.record_delivery_result(session, d.id, statusEnum.SENT) is True
+            # Already recorded.
+            assert await db.record_delivery_result(session, d.id, statusEnum.RETRY) is False
 
     # --- Outbox ---
 

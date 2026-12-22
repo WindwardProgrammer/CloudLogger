@@ -46,6 +46,15 @@ class Settings(BaseSettings):
     dispatch_poll_interval_s: float = 1.0  # wait when the inbox has no pending alerts
     dispatch_retry_backoff_s: float = 5.0  # wait after a failed batch before retrying it
 
+    ### Senders (deliveries -> providers), run on a thread pool inside the dispatcher
+    sender_workers: int = 4  # threads; keep below the DB pool size (5 + 10 overflow)
+    sender_claim_interval_s: float = 1.0  # wait when nothing is due or all workers are busy
+    sender_lease_s: float = 60.0  # a claim expires after this; keep well above timeouts
+    sender_max_attempts: int = 5  # after this many failed attempts: FAILURE_PERMANENT
+    sender_backoff_base_s: float = 10.0  # first retry after ~this; doubles each attempt
+    sender_backoff_max_s: float = 600.0
+    webhook_timeout_s: float = 10.0
+
 
 @lru_cache
 def get_settings() -> Settings:
