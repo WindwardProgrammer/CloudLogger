@@ -8,11 +8,12 @@ Run as its own process/container:  python -m mqtt_connector.kafka_relay
 
 Each batch runs inside one DB session. Events kafka rejects (or doesn't confirm
 before the flush timeout) stay unpublished and are retried next poll, so delivery is
-at-least-once: consumers should dedupe on the message key (the outbox id).
+at-least-once. The message key is the event's key (for data events, the system id),
+so kafka keeps each system's events in order on one partition. The key is NOT unique
+per event: consumers dedupe on the payload's dedup_id instead.
 """
 
 import asyncio
-import json
 import signal
 from datetime import UTC, datetime
 
@@ -55,8 +56,8 @@ async def relay_batch(
         for event in events:
             producer.produce(
                 topic=event.event_type,
-                key=str(event.id),
-                value=json.dumps(event.payload, default=str),
+                key=event.key,
+                value=event.payload.model_dump_json() if event.payload is not None else "null",
                 # bind event.id now; a bare lambda would capture the loop variable.
                 on_delivery=lambda err, msg, event_id=event.id: on_delivery(
                     err, msg, event_id

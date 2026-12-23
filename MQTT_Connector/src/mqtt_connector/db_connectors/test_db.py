@@ -8,13 +8,8 @@ subclassing it and overriding the `db` fixture (see TestSQLiteDB). Adding a new
 backend (Postgres, Mongo, ...) only needs a new subclass + fixture.
 
 Interface under test (base_db):
-    get_user(id)                    -> UserSchema | None
-    set_user(user)                  -> UserSchema (with DB-assigned id)
     get_system(id)                  -> SystemSchema | None
     set_system(sys)                 -> bool
-    set_works_on(user_id, sys_id)   -> bool   (False if either side missing)
-    get_user_systems(user)          -> list[SystemSchema] | None (None if no user)
-    get_system_engineers(sys)       -> list[UserSchema] | None   (None if no system)
 
     Outbox methods take a session from db.session() and never commit:
     add_new_outbox_event(session, event)            -> bool
@@ -22,32 +17,20 @@ Interface under test (base_db):
     update_outbox_event(session, event)             -> bool
 """
 
+import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
+
 from mqtt_connector.common import Settings, setup_db
 from mqtt_connector.db_connectors.base_db import BaseDB
 from mqtt_connector.db_connectors.sql_db import SQLDB, sqlBase
 from mqtt_connector.kafka_relay import relay_batch
-from mqtt_connector.models import EventSchema, SystemSchema, UserSchema
-from pydantic import ValidationError
+from mqtt_connector.models import EventSchema, SystemDataSchema, SystemSchema
 
 ### Sample data
-
-
-def make_user(name: str = "Test Engineer", id: int | None = None) -> UserSchema:
-    """An unsaved user. Pass id only to reference a user that was never stored."""
-    return UserSchema(
-        id=id, name=name, signup_ts=datetime(2026, 1, 1, 12, 0), company="TestCo"
-    )
-
-
-async def store_user(db: BaseDB, name: str = "Test Engineer") -> tuple[UserSchema, int]:
-    """Save a user; return it and its DB-assigned id."""
-    user = await db.set_user(make_user(name))
-    assert user.id is not None
-    return user, user.id
 
 
 def make_system(sys_id: str = "sys-001", name: str = "Test System") -> SystemSchema:
@@ -60,13 +43,16 @@ def make_system(sys_id: str = "sys-001", name: str = "Test System") -> SystemSch
     )
 
 
-def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
+def make_event(id: int = 1, key: str | None = None) -> EventSchema:
+    """A data event. The DB assigns outbox ids in insert order, so storing make_event(1),
+    make_event(2), ... into an empty outbox gives them ids 1, 2, ..."""
     return EventSchema(
         id=id,
         created_ts=datetime(2026, 1, 3, 12, 0),
         published_ts=None,
-        event_type=event_type,
-        payload={"system_id": "sys-001", "severity": "high"},
+        event_type="systems.data",
+        key=key or f"sys-{id:03d}",
+        payload=SystemDataSchema(data={"sensor_1": 100.0, "sensor_switch": 0}),
     )
 
 
@@ -84,13 +70,8 @@ class TestBaseDBUnimplemented:
     @pytest.mark.parametrize(
         "method, args",
         [
-            ("get_user", (1,)),
-            ("set_user", (make_user(),)),
             ("get_system", ("sys-001",)),
             ("set_system", (make_system(),)),
-            ("set_works_on", (1, "sys-001")),
-            ("get_user_systems", (make_user(),)),
-            ("get_system_engineers", (make_system(),)),
             ("add_new_outbox_event", (None, make_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_event())),
@@ -113,55 +94,6 @@ class TestBaseDB:
     @pytest.fixture
     def db(self) -> BaseDB:
         raise NotImplementedError("Backend test classes must override the db fixture")
-
-    # --- Users ---
-
-    @pytest.mark.asyncio
-    async def test_set_and_get_user(self, db: BaseDB):
-        created = await db.set_user(make_user())
-        assert created.id is not None
-        assert created == make_user(id=created.id)
-        assert await db.get_user(created.id) == created
-
-    @pytest.mark.asyncio
-    async def test_user_ids_autoincrement(self, db: BaseDB):
-        first = await db.set_user(make_user("First"))
-        second = await db.set_user(make_user("Second"))
-        assert first.id is not None and second.id is not None
-        assert second.id > first.id
-
-    @pytest.mark.asyncio
-    async def test_set_user_ignores_supplied_id(self, db: BaseDB):
-        created = await db.set_user(make_user(id=12345))
-        assert created.id != 12345
-        assert await db.get_user(12345) is None
-
-    @pytest.mark.asyncio
-    async def test_get_missing_user(self, db: BaseDB):
-        assert await db.get_user(999) is None
-
-    @pytest.mark.asyncio
-    async def test_user_nullable_fields(self, db: BaseDB):
-        user = UserSchema(name="No Company", signup_ts=datetime.now(UTC), company=None)
-        created = await db.set_user(user)
-        assert created.id is not None
-        got = await db.get_user(created.id)
-        assert got is not None
-        assert got.company is None
-
-    @pytest.mark.asyncio
-    async def test_timestamps_round_trip_as_utc(self, db: BaseDB):
-        # 14:00 at UTC+02:00 is 12:00 UTC; it must come back as that instant, in UTC.
-        plus_two = timezone(timedelta(hours=2))
-        user = UserSchema(
-            name="TZ", signup_ts=datetime(2026, 6, 1, 14, 0, tzinfo=plus_two), company=None
-        )
-        created = await db.set_user(user)
-        assert created.id is not None
-        got = await db.get_user(created.id)
-        assert got is not None and got.signup_ts is not None
-        assert got.signup_ts == datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
-        assert got.signup_ts.utcoffset() == timedelta(0)
 
     # --- Systems ---
 
@@ -190,69 +122,6 @@ class TestBaseDB:
         assert got.company is None
         assert got.location is None
 
-    # --- WorksOn ---
-
-    @pytest.mark.asyncio
-    async def test_works_on_links_both_directions(self, db: BaseDB):
-        (user, user_id), system = await store_user(db), make_system()
-        await db.set_system(system)
-
-        assert await db.set_works_on(user_id, system.id) is True
-        assert await db.get_user_systems(user) == [system]
-        assert await db.get_system_engineers(system) == [user]
-
-    @pytest.mark.asyncio
-    async def test_works_on_many_to_many(self, db: BaseDB):
-        alice, alice_id = await store_user(db, "Alice")
-        bob, bob_id = await store_user(db, "Bob")
-        sys_a, sys_b = make_system("sys-a", "A"), make_system("sys-b", "B")
-        for s in (sys_a, sys_b):
-            await db.set_system(s)
-
-        # Alice works on both; Bob works on sys-a only.
-        await db.set_works_on(alice_id, sys_a.id)
-        await db.set_works_on(alice_id, sys_b.id)
-        await db.set_works_on(bob_id, sys_a.id)
-
-        alice_systems = await db.get_user_systems(alice)
-        bob_systems = await db.get_user_systems(bob)
-        a_engineers = await db.get_system_engineers(sys_a)
-        b_engineers = await db.get_system_engineers(sys_b)
-        assert alice_systems is not None and bob_systems is not None
-        assert a_engineers is not None and b_engineers is not None
-
-        assert sorted(s.id for s in alice_systems) == ["sys-a", "sys-b"]
-        assert [s.id for s in bob_systems] == ["sys-a"]
-        assert sorted(u.name for u in a_engineers) == ["Alice", "Bob"]
-        assert [u.name for u in b_engineers] == ["Alice"]
-
-    @pytest.mark.asyncio
-    async def test_works_on_empty_lists(self, db: BaseDB):
-        (user, _), system = await store_user(db), make_system()
-        await db.set_system(system)
-
-        assert await db.get_user_systems(user) == []
-        assert await db.get_system_engineers(system) == []
-
-    @pytest.mark.asyncio
-    async def test_works_on_missing_user(self, db: BaseDB):
-        await db.set_system(make_system())
-        assert await db.set_works_on(999, "sys-001") is False
-
-    @pytest.mark.asyncio
-    async def test_works_on_missing_system(self, db: BaseDB):
-        _, user_id = await store_user(db)
-        assert await db.set_works_on(user_id, "does-not-exist") is False
-
-    @pytest.mark.asyncio
-    async def test_get_user_systems_missing_user(self, db: BaseDB):
-        assert await db.get_user_systems(make_user(id=999)) is None
-
-    @pytest.mark.asyncio
-    async def test_get_system_engineers_missing_system(self, db: BaseDB):
-        assert await db.get_system_engineers(make_system("does-not-exist")) is None
-
-
     # --- Outbox ---
 
     @pytest.mark.asyncio
@@ -263,6 +132,28 @@ class TestBaseDB:
             session.commit()
         with db.session() as session:
             assert await db.get_outbox_events(session) == [event]
+
+    @pytest.mark.asyncio
+    async def test_outbox_stores_key_and_payload(self, db: BaseDB):
+        event = make_event(key="123")
+        with db.session() as session:
+            await db.add_new_outbox_event(session, event)
+            session.commit()
+        with db.session() as session:
+            [stored] = await db.get_outbox_events(session)
+        assert stored.key == "123"
+        assert stored.payload is not None and event.payload is not None
+        assert stored.payload.dedup_id == event.payload.dedup_id  # UUID survives the JSON column
+        assert stored.payload.data == {"sensor_1": 100.0, "sensor_switch": 0}
+
+    @pytest.mark.asyncio
+    async def test_outbox_ignores_supplied_id(self, db: BaseDB):
+        with db.session() as session:
+            await db.add_new_outbox_event(session, make_event(id=500))
+            session.commit()
+        with db.session() as session:
+            [stored] = await db.get_outbox_events(session)
+        assert stored.id == 1  # assigned by the DB
 
     @pytest.mark.asyncio
     async def test_outbox_not_committed_without_commit(self, db: BaseDB):
@@ -315,9 +206,11 @@ class TestBaseDB:
                 await db.add_new_outbox_event(session, make_event(i))
             session.commit()
 
-        producer = FakeProducer(fail_keys={"2"})
+        producer = FakeProducer(fail_keys={"sys-002"})
         assert await relay_batch(db, producer, 100, 1.0) == 2  # type: ignore[arg-type]
-        assert [m["key"] for m in producer.sent] == ["1", "2", "3"]
+        # Kafka key is the system id, not the outbox id.
+        assert [m["key"] for m in producer.sent] == ["sys-001", "sys-002", "sys-003"]
+        assert all(m["topic"] == "systems.data" for m in producer.sent)
 
         with db.session() as session:
             pending = await db.get_outbox_events(session, pending=True)
@@ -328,6 +221,20 @@ class TestBaseDB:
         assert await relay_batch(db, producer, 100, 1.0) == 1  # type: ignore[arg-type]
         with db.session() as session:
             assert await db.get_outbox_events(session, pending=True) == []
+
+    @pytest.mark.asyncio
+    async def test_relay_message_value_is_the_payload(self, db: BaseDB):
+        event = make_event(1)
+        with db.session() as session:
+            await db.add_new_outbox_event(session, event)
+            session.commit()
+        producer = FakeProducer()
+        await relay_batch(db, producer, 100, 1.0)  # type: ignore[arg-type]
+        assert event.payload is not None
+        assert json.loads(producer.sent[0]["value"]) == {
+            "dedup_id": str(event.payload.dedup_id),
+            "data": {"sensor_1": 100.0, "sensor_switch": 0},
+        }
 
     @pytest.mark.asyncio
     async def test_relay_empty_outbox(self, db: BaseDB):
@@ -360,18 +267,23 @@ class FakeProducer:
 
 class TestUTCDateTime:
     def test_naive_is_assumed_utc(self):
-        user = make_user()
-        assert user.signup_ts == datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        assert make_system().created_ts == datetime(2026, 1, 2, 12, 0, tzinfo=UTC)
 
     def test_aware_is_converted_to_utc(self):
-        user = UserSchema(
-            name="x",
-            signup_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
+        system = SystemSchema(
+            id="x",
+            created_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
             company=None,
+            location=None,
         )
-        assert user.signup_ts is not None
-        assert user.signup_ts.tzinfo == UTC
-        assert user.signup_ts.hour == 12
+        assert system.created_ts is not None
+        assert system.created_ts.tzinfo == UTC
+        assert system.created_ts.hour == 12
+
+    def test_event_created_ts_defaults_to_now(self):
+        before = datetime.now(UTC)
+        event = EventSchema(id=None, event_type="systems.data", key="1", payload=None)
+        assert before <= event.created_ts <= datetime.now(UTC)
 
 
 ### Config / setup_db

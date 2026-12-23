@@ -8,22 +8,11 @@
 """
 from typing import Any
 
-from mqtt_connector.models import EventSchema, SystemSchema, UserSchema
+from mqtt_connector.models import EventSchema, SystemSchema
 
 
 class BaseDB:
     db_name: str = "base_db"
-
-    ### Users
-
-    async def get_user(self, id: int) -> UserSchema | None:
-        """Get a user by their id. Returns None if the user does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_user called!")
-
-    async def set_user(self, user: UserSchema) -> UserSchema:
-        """Create a user. The backend assigns the id (any id on `user` is ignored).
-        Returns the stored user, including its new id."""
-        raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
 
     ### Systems
 
@@ -35,23 +24,6 @@ class BaseDB:
         """Set a system. Returns True if the system was added, False otherwise."""
         raise NotImplementedError(f"{self.db_name}: Base Method set_system called!")
 
-    ### WorksOn (user <-> system relation)
-
-    async def set_works_on(
-        self, user_id: int, sys_id: str, notifications_enabled: bool = True
-    ) -> bool:
-        """Link a user to a system. Returns False if either side does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method set_works_on called!")
-
-    async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
-        """All systems a user works on. None if the user does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_user_systems called!")
-
-    async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
-        """All users working on a system. None if the system does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_system_engineers called!")
-
-
     ### Outbox table
     # Outbox methods take a backend-specific session (from self.session()) and do not
     # commit; the caller owns the transaction.
@@ -61,7 +33,8 @@ class BaseDB:
         raise NotImplementedError(f"{self.db_name}: Base Method session called!")
 
     async def add_new_outbox_event(self, session: Any, event: EventSchema) -> bool:
-        """Add an event to the outbox table. Returns True if the event was added."""
+        """Add an event to the outbox table; the database assigns its id.
+        Returns True if the event was added."""
         raise NotImplementedError(f"{self.db_name}: Base Method add_new_outbox_event called!")
 
     async def get_outbox_events(

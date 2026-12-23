@@ -1,6 +1,6 @@
 """
 sql_db.py
-User/System DB on SQLAlchemy (Postgres in deployment; SQLite for local tests).
+Connector DB on SQLAlchemy (Postgres in deployment; SQLite for local tests).
 
 Currently written with synchronous SQLAlchemy; A later rewrite will move to async.
 The schema is owned by Alembic (`alembic upgrade head`); this module never creates
@@ -9,26 +9,16 @@ tables. Tests create them directly from sqlBase.metadata."""
 from datetime import datetime
 
 import sqlalchemy as sa
-from mqtt_connector.db_connectors.base_db import BaseDB
-from mqtt_connector.models import EventSchema, SystemSchema, UserSchema
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
+
+from mqtt_connector.db_connectors.base_db import BaseDB
+from mqtt_connector.models import EventSchema, SystemSchema
 
 
 class sqlBase(DeclarativeBase):
     # All Mapped[datetime] columns are timezone-aware (timestamptz on Postgres).
-    type_annotation_map = {datetime: sa.DateTime(timezone=True)}
-
-
-class Engineer(sqlBase):
-    __tablename__ = "Engineers"
-
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)  # assigned by the DB
-    name: Mapped[str] = mapped_column(sa.String(30))
-    signup_ts: Mapped[datetime]
-    company: Mapped[str | None]
-
-    systems: Mapped[list[WorksOn]] = relationship(back_populates="user")
+    type_annotation_map = {datetime: sa.DateTime(timezone=True)}  # noqa: RUF012
 
 
 class System(sqlBase):
@@ -40,29 +30,14 @@ class System(sqlBase):
     company: Mapped[str | None]
     location: Mapped[str | None]
 
-    engineers: Mapped[list[WorksOn]] = relationship(back_populates="system")
-
-
-class WorksOn(sqlBase):
-    __tablename__ = "WorksOn"
-    user_id: Mapped[int] = mapped_column(
-        sa.ForeignKey("Engineers.id"), primary_key=True
-    )
-    system_id: Mapped[str] = mapped_column(
-        sa.ForeignKey("Systems.id"), primary_key=True
-    )
-    notifications_enabled: Mapped[bool]
-
-    user: Mapped[Engineer] = relationship(back_populates="systems")
-    system: Mapped[System] = relationship(back_populates="engineers")
-
 
 class Outbox(sqlBase):
     __tablename__ = "Outbox"
     id: Mapped[int] = mapped_column(primary_key=True)
     created_ts: Mapped[datetime]
     published_ts: Mapped[datetime | None]  # None when not sent; timestamp once kafka confirms.
-    event_type: Mapped[str]
+    event_type: Mapped[str]  # kafka topic
+    key: Mapped[str]  # kafka message key: the system id, so one system's data stays in order
     payload: Mapped[dict | None] = mapped_column(sa.JSON().with_variant(JSONB, "postgresql"))  # event information; can be empty for events that don't require payload.
 
 
@@ -74,102 +49,38 @@ class SQLDB(BaseDB):
         # db_url is overridable so tests can point at a throwaway file.
         self.engine: sa.Engine = sa.create_engine(db_url, pool_pre_ping=True)
 
-    async def get_user(self, id: int) -> UserSchema | None:
-        """Get a user by their id. Returns None if the user does not exist."""
-
-        with Session(self.engine) as session:
-            gotEngineer: Engineer | None = session.get(Engineer, id)
-            if gotEngineer != None:
-                u: UserSchema = UserSchema.model_validate(gotEngineer)
-                return u
-            else:
-                return None  # not found
-
-    async def set_user(self, user: UserSchema) -> UserSchema:
-        """Create a new user. The DB assigns the id; any id on `user` is ignored.
-        Returns the stored user, including its new id."""
-        with Session(self.engine) as session:
-            newUser = Engineer(**user.model_dump(exclude={"id"}))  # Frontend validates the model
-            session.add(newUser)
-            session.commit()
-            return UserSchema.model_validate(newUser)
-            # raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
-
-    async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
-        """All systems a user works on. None if the user does not exist."""
-        with Session(self.engine) as session:
-            gotEngineer: Engineer | None = session.get(Engineer, user.id)
-            if gotEngineer != None:
-                systems: list[SystemSchema] = [
-                    SystemSchema.model_validate(s.system) for s in gotEngineer.systems
-                ]
-                return systems
-            else:
-                return None  # not found
-
     async def get_system(self, id: str) -> SystemSchema | None:
         """Get a system by its id. Returns None if the system does not exist."""
         with Session(self.engine) as session:
             gotSystem: System | None = session.get(System, id)
-            if gotSystem != None:
+            if gotSystem is not None:
                 return SystemSchema.model_validate(gotSystem)
-            else:
-                return None  # not found
-        # raise NotImplementedError(f"{self.db_name} Base Method get_system called!")
+            return None  # not found
 
     async def set_system(self, sys: SystemSchema) -> bool:
         """Create a new system. Returns True if the system was added, False otherwise."""
         #TODO: Handle duplicate system id gracefully; currently throws IntegrityError.
         with Session(self.engine) as session:
-            newSystem = System(**sys.model_dump())  # Frontend validates the model
-            session.add(newSystem)
+            session.add(System(**sys.model_dump()))
             session.commit()
             return True
-        # raise NotImplementedError(f"{self.db_name} Base method set_system called!")
-
-    async def set_works_on(
-        self, user_id: int, sys_id: str, notifications_enabled: bool = True
-    ) -> bool:
-        """Link a user to a system. Returns False if either side does not exist.""" 
-        with Session(self.engine) as session:
-            if session.get(Engineer, user_id) is None:
-                return False
-            if session.get(System, sys_id) is None:
-                return False
-            session.add(
-                WorksOn(
-                    user_id=user_id,
-                    system_id=sys_id,
-                    notifications_enabled=notifications_enabled,
-                )
-            )
-            session.commit()
-            return True
-
-    async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
-        """All users working on a system. None if the system does not exist."""
-        with Session(self.engine) as session:
-            gotSystem: System | None = session.get(System, sys.id)
-            if gotSystem != None:
-                engineers: list[UserSchema] = [
-                    UserSchema.model_validate(e.user) for e in gotSystem.engineers
-                ]
-                return engineers
-            else:
-                return None  # not found
 
     ### Outbox
     # These take a caller-owned Session and never commit: the caller decides the
-    # transaction boundary (e.g. the relay commits only after kafka confirms, and an
-    # API write can add its outbox event in the same transaction as its domain change).
+    # transaction boundary (the writer commits a whole batch at once; the relay commits
+    # only after kafka confirms).
 
     def session(self) -> Session:
         """Open a new Session. Use as a context manager; commit when done."""
         return Session(self.engine)
 
     async def add_new_outbox_event(self, session: Session, event: EventSchema) -> bool:
-        """Add an event to the outbox table. Caller commits."""
-        session.add(Outbox(**event.model_dump()))  # Frontend validates the model
+        """Add an event to the outbox table; the database assigns its id. Caller commits."""
+        values = event.model_dump(exclude={"id", "payload"})
+        # JSON mode for the payload: its dedup_id is a UUID, which the JSON column
+        # can't serialize as-is.
+        values["payload"] = None if event.payload is None else event.payload.model_dump(mode="json")
+        session.add(Outbox(**values))
         return True
 
     async def get_outbox_events(

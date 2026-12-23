@@ -1,8 +1,8 @@
 """
 common.py
 
-Shared startup helpers for every process built from this image (the API and the
-kafka relay): config loading and DB backend selection.
+Shared startup helpers for every process built from this image (the MQTT listener
+and the kafka relay): config loading and DB backend selection.
 
 Config comes from environment variables (compose's env_file), falling back to a
 local .env file in the working directory for runs outside docker. Names are
@@ -36,6 +36,22 @@ class Settings(BaseSettings):
     relay_poll_interval_s: float = 1.0
     relay_batch_size: int = 100
     relay_flush_timeout_s: float = 30.0
+
+    ### MQTT listener
+    mqtt_broker_addr: str = "mosquitto"
+    mqtt_broker_port: int = 1883
+    mqtt_keepalive: int = 60  # seconds; the broker drops us after ~1.5x this with no traffic
+    # Fixed client id + persistent session: the broker keeps our subscription and
+    # queues QoS 1 messages while we're down, and resends ones we never acked.
+    mqtt_client_id: str = "mqtt_connector"
+    mqtt_topic: str = "systems/+/data"
+    mqtt_max_buffer_size: int = 1000  # messages waiting for the writer; full = backpressure
+
+    ### Outbox writer
+    writer_batch_size: int = 100  # max messages per transaction
+    writer_flush_interval_s: float = 1.0  # max wait to fill a batch before writing it
+    writer_retry_backoff_s: float = 5.0  # wait after a failed write before retrying it
+    writer_shutdown_timeout_s: float = 30.0  # max time to drain the buffer on shutdown
 
 
 @lru_cache

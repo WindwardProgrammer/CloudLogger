@@ -4,10 +4,9 @@
 
 from datetime import UTC, datetime
 from typing import Annotated
-
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from uuid import UUID, uuid4
 
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 DATETIME_NOW = lambda: datetime.now(tz=UTC)
 
