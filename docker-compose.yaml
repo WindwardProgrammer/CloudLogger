@@ -71,9 +71,14 @@ services:
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --list
 
       echo -e 'Creating kafka topics'
-      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic test_1 --replication-factor 1 --partitions 1
-      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic test_2 --replication-factor 1 --partitions 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic alerts.email --replication-factor 1 --partitions 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic alerts.sms --replication-factor 1 --partitions 1
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic alerts.webhook --replication-factor 1 --partitions 1
+      
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic deadletters --replication-factor 1 --partitions 1
 
+      /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --create --if-not-exists --topic systems.data --replication-factor 1 --partitions 1
+      
       echo -e 'Successfully created the following topics:'
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka-broker:29092 --list
       "
