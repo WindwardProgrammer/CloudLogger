@@ -6,6 +6,9 @@ include:
   - path:
       - notifier/docker-compose.yaml
       - notifier.override.yaml
+  - path:
+      - MQTT_Connector/docker-compose.yaml
+      - mqtt_connector.override.yaml
 services:
 
   nginx:

@@ -1,0 +1,109 @@
+# MQTT connector stack: the MQTT listener, its kafka relay, their own Postgres, and
+# the one-shot migrator.
+# Included from the root docker-compose.yaml (with mqtt_connector.override.yaml,
+# which attaches the listener to the broker network and the relay to kafka). Names
+# are prefixed with mqtt- because included projects share one namespace with db/
+# and notifier/: a second `postgres` service or `pg_data` volume would collide.
+services:
+
+  # mosquitto -> outbox. Reads MQTT_BROKER_ADDR / MQTT_BROKER_PORT from .env.
+  mqtt-connector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mqtt_connector
+    env_file:
+      - .env
+    networks:
+      - mqtt_postgres_network
+    depends_on:
+      mqtt-postgres:
+        condition: service_healthy
+      mqtt-migrate:
+        condition: service_completed_successfully
+    # The listener drains its buffer on SIGTERM; allow for writer_shutdown_timeout_s (30s).
+    stop_grace_period: 35s
+    restart: unless-stopped
+
+  # outbox -> kafka (systems.data, keyed by system id).
+  mqtt-kafka-relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mqtt_kafka_relay
+    env_file:
+      - .env
+    networks:
+      - mqtt_postgres_network
+    depends_on:
+      mqtt-postgres:
+        condition: service_healthy
+      mqtt-migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "mqtt_connector.kafka_relay"]
+    restart: unless-stopped
+
+  mqtt-postgres:
+    image: postgres:15.3-alpine
+    container_name: mqtt_postgres
+    restart: always
+    env_file:
+      - .env
+    environment:
+      POSTGRES_USER_FILE: /run/secrets/mqtt_db_user
+      POSTGRES_PASSWORD_FILE: /run/secrets/mqtt_db_password
+    secrets:
+      - mqtt_db_user
+      - mqtt_db_password
+    healthcheck:
+      # $$ escapes compose interpolation, so the container's shell expands it.
+      test: ["CMD-SHELL", "pg_isready -U \"$$(cat /run/secrets/mqtt_db_user)\" -d postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+      start_period: 10s
+    volumes:
+      - mqtt_pg_data:/var/lib/postgresql/data
+    networks:
+      - mqtt_postgres_network
+
+  # One shot worker for migrating the connector DB through alembic.
+  mqtt-migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mqtt_migrate
+    env_file:
+      - .env
+    networks:
+      - mqtt_postgres_network
+    depends_on:
+      mqtt-postgres:
+        condition: service_healthy
+    command: ["alembic", "upgrade", "head"]
+    restart: "no"
+
+
+  mqtt-mosquitto:
+    image: eclipse-mosquitto:latest
+    container_name: mosquitto
+    restart: unless-stopped
+    ports:
+      # - "1883:1883"   # MQTT 
+      # - "9001:9001"   # WebSockets
+    volumes:
+      - ./config:/mosquitto/config
+      - ./data:/mosquitto/data
+      - ./log:/mosquitto/log
+volumes:
+  mqtt_pg_data:
+
+networks:
+  mqtt_postgres_network:
+    driver: bridge
+
+secrets:
+  mqtt_db_password:
+    file: ./secrets/postgres_password
+  mqtt_db_user:
+    file: ./secrets/postgres_user

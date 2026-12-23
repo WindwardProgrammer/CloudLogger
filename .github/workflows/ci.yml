@@ -9,6 +9,7 @@ jobs:
         outputs:
             db: ${{ steps.filter.outputs.db }}
             notifier: ${{ steps.filter.outputs.notifier }}
+            mqtt_connector: ${{ steps.filter.outputs.mqtt_connector }}
         steps:
             - uses: actions/checkout@v4
             - uses: dorny/paths-filter@v3
@@ -19,6 +20,8 @@ jobs:
                         - "db/**"
                     notifier:
                         - "notifier/**"
+                    mqtt_connector:
+                        - "MQTT_Connector/**"
 
     test-db:
         # path: db/*
@@ -92,6 +95,48 @@ jobs:
               run: docker compose run --rm --build notifier-migrate
             - name: models match migrations
               run: docker compose run --rm notifier-migrate alembic check
+            - if: failure()
+              run: docker compose logs
+            - if: always()
+              run: docker compose down -v --remove-orphans
+
+    test-mqtt-connector:
+        # path: MQTT_Connector/*
+        needs: changes
+        if: ${{ needs.changes.outputs.mqtt_connector == 'true'}}
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: ./MQTT_Connector/
+        steps:
+            - uses: actions/checkout@v4
+            - uses: astral-sh/setup-uv@v6
+
+            # Unit tests run on SQLite with a fake paho client: no broker or containers.
+            - name: lint
+              run: uv run ruff check src
+            - name: tests
+              run: uv run pytest
+
+            - name: create DB info
+              run: |
+                PG_USER=ci_user
+                PG_PASSWORD="$(openssl rand -hex 16)"
+                echo "::add-mask::$PG_PASSWORD"
+                mkdir -p secrets
+                printf '%s' "$PG_USER"          > secrets/postgres_user
+                printf '%s' "$PG_PASSWORD"      > secrets/postgres_password
+                cat > .env <<EOF
+                DB_BACKEND = postgres
+                DATABASE_URL = postgresql+psycopg://${PG_USER}:${PG_PASSWORD}@mqtt-postgres:5432/postgres
+                EOF
+
+            # The migrations against real Postgres: apply them (starts mqtt-postgres
+            # first), then check the models and migrations still match.
+            - name: migrate
+              run: docker compose run --rm --build mqtt-migrate
+            - name: models match migrations
+              run: docker compose run --rm mqtt-migrate alembic check
             - if: failure()
               run: docker compose logs
             - if: always()

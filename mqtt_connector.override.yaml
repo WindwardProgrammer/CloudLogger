@@ -1,0 +1,16 @@
+# Overrides for services included from MQTT_Connector/docker-compose.yaml.
+# Applied via the include entry in docker-compose.yaml.
+services:
+  mqtt-connector:
+    networks:
+      - app-network # reaches the mosquitto broker
+    # TODO: depend on the mosquitto service once it's in this compose.
+
+  mqtt-kafka-relay:
+    networks:
+      - app-network # reaches kafka-broker
+    depends_on:
+      init_kafka:
+        condition: service_completed_successfully # systems.data exists
+      kafka-broker:
+        condition: service_healthy
