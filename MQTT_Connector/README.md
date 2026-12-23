@@ -31,11 +31,9 @@ Published channels:
 
 Systems.Data:
 ```
-Key: int (UUID)
-Value: JSON {
-    "id":   list[str],                # recipients; always a list, even for one
-    "body": dict[int | bool]          # 
-}
+Key: str, System ID
+Value: JSON {uuid: uuid
+data: dict{sensor_name: value}}
 ```
 
 

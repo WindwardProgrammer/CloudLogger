@@ -1,109 +1,57 @@
 from datetime import UTC, datetime
 
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse, RedirectResponse
+
 from pydantic import ValidationError
 
-from .common import setup_db
-from .db_connectors.base_db import BaseDB
-from .models import SystemSchema, UserSchema
+from mqtt_connector.common import setup_db, get_settings, Settings
+from mqtt_connector.db_connectors.base_db import BaseDB
+from mqtt_connector.models import EventSchema, SystemDataSchema
 
-app = FastAPI(
-    title="User/Notification Database",
-    description="API for interacting with users.",
-    version="0.3.0",
-    contact={
-        "name": "Morgan Edlund",
-        "url": "https://Placeholder",
-        "email": "junk@junk.api",
-    },
-)
+import paho.mqtt.client as mqtt
+from paho.mqtt.enums import CallbackAPIVersion
+
+from queue import Queue
+import json
 
 
-database: BaseDB = setup_db()
+def mqtt_on_connect(client: mqtt.Client, userdata, flags, reason_code, properties):
 
-
-@app.exception_handler(NotImplementedError)
-async def notimplementederror_handler(request: Request, exc: NotImplementedError):
-    return JSONResponse(
-        status_code=400, content={"message": "Function is not yet implemented!"}
-    )
-
-
-@app.get("/")
-async def root():
-    """Default root value- not used."""
-    return RedirectResponse("/docs")
-
-### /users/*
-
-@app.get("/users/{user_id}", response_model=UserSchema)
-async def get_user_by_id(user_id: int) -> UserSchema:
-    """Get a user by their id.
-
-    - **user_id**: Unique identifier for the user.
-    """
-    data: UserSchema | None = await database.get_user(user_id)
-
-    if data is not None:
-        return data
+    if reason_code.is_failure:
+        print(f"Failed to connect: {reason_code}. loop_forever() will retry connection")
     else:
-        raise HTTPException(status_code=404, detail="User not found")
+        client.subscribe("/systems/#", qos=1, ) #hardcoded qos1 for at-least once delivery
 
+def mqtt_on_message(client: mqtt.Client, userdata: Queue, msg: mqtt.MQTTMessage):
+    print(msg.topic+" "+str(msg.payload))
 
-@app.post("/users")
-async def create_new_user(name: str, company: str | None):
-    """Create a user. The id is assigned by the database and returned."""
+    sections = msg.topic.split("/")
+    system_id, topic = sections[1:3] #format: systems/<system_id>/<topic>, i.e systems/1/data
     try:
-        newUser = UserSchema(name=name, company=company, signup_ts=datetime.now(UTC))
-        created: UserSchema = await database.set_user(newUser)
-        return {"msg": "Success", "user": created}
-    except ValidationError as e:
-        raise HTTPException(status_code=404, detail=f"Invalid user. {e.errors()}; ")
+        payload_json = json.loads(msg.payload)
+    except json.JSONDecodeError as e:
+        print("Invalid payload for "+ msg.topic+" : " + str(msg.payload))
+        client.ack(msg.mid, qos=1) #if it can't be parsed, it never can. Skip it. 
+        return
+    data = SystemDataSchema(data=payload_json)
+    new_message = EventSchema(id=None, #id set by DB on insert
+        event_type="systems.data",
+                              key=system_id,
+                              payload=data)
+
+    userdata.put({"mid": msg.mid, "event": new_message}) 
+   
+
+settings: Settings  = get_settings()
+db = setup_db(settings)
 
 
-@app.get("/users/{user_id}/systems")
-async def get_user_works_on(user_id: int) -> list[SystemSchema]:
-    raise HTTPException(
-        status_code=404,
-        detail="Not yet implemented",
-    )
+client: mqtt.Client = mqtt.Client()
 
+client.on_connect = mqtt_on_connect
+client.on_message = mqtt_on_message
 
-### Systems/*
+messageBuffer: Queue = Queue(maxsize=settings.mqtt_max_buffer_size)
 
-
-@app.get("/systems/{sys_id}")
-async def get_system(sys_id: str) -> SystemSchema:
-
-    data: SystemSchema | None = await database.get_system(sys_id)
-    if data:
-        return data
-    else:
-        raise HTTPException(status_code=404, detail="System not found")
-
-
-@app.post("/systems/{sys_id}")
-async def create_new_system(sys_id: str, readable_name: str, company: str | None, location: str | None):
-    """Create a new system with the provided details."""
-    try:
-        newSystem = SystemSchema(
-            id=sys_id,
-            readable_name=readable_name,
-            created_ts=datetime.now(UTC),
-            company=company,
-            location=location,
-        )
-        success = await database.set_system(newSystem)
-        if success:
-            return {"msg": "Success", "system": newSystem}
-        else:
-            return {"msg": "Failure"}
-    except ValidationError as e:
-        raise HTTPException(status_code=404, detail=f"Invalid system. {e.errors()}; ")
-
-
-@app.get("/systems/{system_id}/users")
-async def get_system_engineers(sys_id: str):
-    return HTTPException(status_code=404, detail="Not implemented")
-
+client.user_data_set(messageBuffer) #get the buffer from user_data so it'll access correctly when async'd later
+client.connect(settings.mqtt_broker_addr, settings.mqtt_broker_port,
+               keepalive=settings.mqtt_keepalive, )

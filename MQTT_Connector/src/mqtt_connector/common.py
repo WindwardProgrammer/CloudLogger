@@ -14,8 +14,8 @@ from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from db.db_connectors.base_db import BaseDB
-from db.db_connectors.sql_db import SQLDB
+from mqtt_connector.db_connectors.base_db import BaseDB
+from mqtt_connector.db_connectors.sql_db import SQLDB
 
 
 class Settings(BaseSettings):

@@ -1,4 +1,4 @@
-# db/models.py
+# mqtt_connector/models.py
 # data validation models for inputs into the usersDB.
 
 
@@ -6,7 +6,10 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from uuid import UUID, uuid4
 
+
+DATETIME_NOW = lambda: datetime.now(tz=UTC)
 
 def _as_utc(value: datetime) -> datetime:
     """Normalize to timezone-aware UTC.
@@ -21,17 +24,6 @@ def _as_utc(value: datetime) -> datetime:
 UTCDateTime = Annotated[datetime, AfterValidator(_as_utc)]
 
 
-class UserSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, validate_assignment=True)
-    id: int | None = Field(
-        default=None,
-        title="ID of the user",
-        description="Assigned by the database on creation; None until stored.",
-    )
-    name: str = "Unassigned Name"
-    signup_ts: UTCDateTime | None
-    company: str | None
-
 
 class SystemSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True, validate_assignment=True)
@@ -42,21 +34,18 @@ class SystemSchema(BaseModel):
     location: str | None
 
 
-class WorksOnSchema(BaseModel):
+class SystemDataSchema(BaseModel):
     model_config = ConfigDict(from_attributes=True, validate_assignment=True)
-    # Relation mapping. If requested for User, user will be a list of 1 and System will be
-    # all systems that user works on.
-    # otherwise, system is a singular and users is all users working on it
-    users: list[UserSchema]
-    systems: list[SystemSchema]
+    dedup_id: UUID = Field(default_factory=uuid4)
+    data: dict # form of sensor_name: value
 
 class EventSchema(BaseModel):
     ## Kafka event schema; for transmitting events onto the broker. 
     model_config = ConfigDict(from_attributes=True, validate_assignment=True)
-    id: int
-    created_ts: UTCDateTime
-    published_ts: UTCDateTime | None # None when not sent; timestamp once kafka confirms. 
-    event_type: str
-    payload: dict | None # event information; can be empty for events that don't require payload.
-
+    id: int | None # row ID added by DB autoincrement
+    created_ts: UTCDateTime = Field(default_factory=DATETIME_NOW)
+    published_ts: UTCDateTime | None = None # None when not sent; timestamp once kafka confirms. 
+    event_type: str #topic
+    key: str # System name is the key for data events. 
+    payload: SystemDataSchema | None # DataSchema if we need it; otherwise, none. 
 

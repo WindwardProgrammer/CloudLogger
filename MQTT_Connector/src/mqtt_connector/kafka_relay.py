@@ -4,7 +4,7 @@ kafka_relay.py
 Outbox relay: polls the outbox for unpublished events, produces them onto kafka,
 and marks them published only once kafka confirms delivery.
 
-Run as its own process/container:  python -m db.kafka_relay
+Run as its own process/container:  python -m mqtt_connector.kafka_relay
 
 Each batch runs inside one DB session. Events kafka rejects (or doesn't confirm
 before the flush timeout) stay unpublished and are retried next poll, so delivery is
@@ -18,9 +18,9 @@ from datetime import UTC, datetime
 
 from confluent_kafka import KafkaError, Message, Producer
 
-from db.common import Settings, get_settings, setup_db
-from db.db_connectors.base_db import BaseDB
-from db.models import EventSchema
+from mqtt_connector.common import Settings, get_settings, setup_db
+from mqtt_connector.db_connectors.base_db import BaseDB
+from mqtt_connector.models import EventSchema
 
 
 def producer_conf(settings: Settings) -> dict:
