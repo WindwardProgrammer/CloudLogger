@@ -21,6 +21,8 @@ services:
         condition: service_healthy
       mqtt-migrate:
         condition: service_completed_successfully
+      mqtt-mosquitto:
+        condition: service_healthy
     # The listener drains its buffer on SIGTERM; allow for writer_shutdown_timeout_s (30s).
     stop_grace_period: 35s
     restart: unless-stopped
@@ -88,15 +90,24 @@ services:
     image: eclipse-mosquitto:latest
     container_name: mosquitto
     restart: unless-stopped
-    ports:
+    #ports:
       # - "1883:1883"   # MQTT 
       # - "9001:9001"   # WebSockets
     volumes:
-      - ./config:/mosquitto/config
-      - ./data:/mosquitto/data
-      - ./log:/mosquitto/log
+      - ./mosquitto:/mosquitto/config 
+      - mosquitto_data:/mosquitto/data
+      - mosquitto_logs:/mosquitto/log
+    healthcheck:
+      test: ["CMD", "nc", "-z", "-w", "3", "localhost", "1883"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
 volumes:
   mqtt_pg_data:
+  mosquitto_data:
+  mosquitto_logs:
+
 
 networks:
   mqtt_postgres_network:
