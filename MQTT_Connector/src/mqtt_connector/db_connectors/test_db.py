@@ -234,7 +234,31 @@ class TestBaseDB:
         assert json.loads(producer.sent[0]["value"]) == {
             "dedup_id": str(event.payload.dedup_id),
             "data": {"sensor_1": 100.0, "sensor_switch": 0},
+            "received_ts": "2026-01-03T12:00:00Z",  # the event's created_ts, not relay time
         }
+
+    @pytest.mark.asyncio
+    async def test_relay_retry_sends_the_same_value(self, db: BaseDB):
+        with db.session() as session:
+            await db.add_new_outbox_event(session, make_event(1))
+            session.commit()
+        producer = FakeProducer(fail_keys={"sys-001"})
+        await relay_batch(db, producer, 100, 1.0)  # type: ignore[arg-type]
+        producer.fail_keys.clear()
+        await relay_batch(db, producer, 100, 1.0)  # type: ignore[arg-type]
+        first, second = producer.sent
+        assert first["value"] == second["value"]  # including received_ts
+
+    @pytest.mark.asyncio
+    async def test_relay_event_without_payload(self, db: BaseDB):
+        event = make_event(1)
+        event.payload = None
+        with db.session() as session:
+            await db.add_new_outbox_event(session, event)
+            session.commit()
+        producer = FakeProducer()
+        await relay_batch(db, producer, 100, 1.0)  # type: ignore[arg-type]
+        assert producer.sent[0]["value"] == "null"
 
     @pytest.mark.asyncio
     async def test_relay_empty_outbox(self, db: BaseDB):

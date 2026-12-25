@@ -7,6 +7,7 @@ No broker is needed.
 """
 
 import asyncio
+import json
 import threading
 from collections.abc import Iterator
 from queue import Queue
@@ -17,6 +18,7 @@ import pytest
 
 from mqtt_connector.common import Settings
 from mqtt_connector.db_connectors.sql_db import SQLDB, sqlBase
+from mqtt_connector.kafka_relay import message_value
 from mqtt_connector.main import (
     DATA_EVENT_TYPE,
     ListenerContext,
@@ -121,6 +123,26 @@ class TestParseDataMessage:
     def test_rejects_invalid_payloads(self, payload: bytes):
         assert parse_data_message("systems/123/data", "123", payload) is None
 
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            b'{"a": "x\\u0000"}',
+            b'{"a\\u0000": 1}',  # in a sensor name
+            b'{"a": "\\ud800"}',  # unpaired surrogate
+            b'{"a": ' + b"[" * 50 + b"]" * 50 + b"}",
+            b'{"a": ' + b"[" * 200_000 + b"]" * 200_000 + b"}",  # too deep for json.loads
+        ],
+        ids=lambda p: p[:24].decode(),
+    )
+    def test_rejects_values_the_outbox_cannot_store(self, payload: bytes):
+        assert parse_data_message("systems/123/data", "123", payload) is None
+
+    def test_accepts_ordinary_strings_and_nesting(self):
+        payload = b'{"a": "21\\u00b0C \\ud83d\\ude00", "b": {"c": [1, null, true, -2.5]}}'
+        event = parse_data_message("systems/123/data", "123", payload)
+        assert event is not None and event.payload is not None
+        assert event.payload.data == {"a": "21°C 😀", "b": {"c": [1, None, True, -2.5]}}
+
 
 ### Callbacks
 
@@ -148,9 +170,10 @@ class TestOnMessage:
         assert pending.mid == 7 and pending.qos == 1
         assert pending.event.key == "123"
 
-    def test_invalid_message_is_acked_and_dropped(self):
+    @pytest.mark.parametrize("payload", [b"not json", b'{"a": "\\u0000"}'])
+    def test_invalid_message_is_acked_and_dropped(self, payload: bytes):
         client, ctx = FakeClient(), context()
-        mqtt_on_message(client, ctx, message(payload=b"not json", mid=8))  # type: ignore[arg-type]
+        mqtt_on_message(client, ctx, message(payload=payload, mid=8))  # type: ignore[arg-type]
         assert client.acks == [(8, 1)]
         assert ctx.buffer.empty()
 
@@ -288,6 +311,19 @@ class TestWriter:
         stored = await outbox(db)
         assert [(e.key, e.event_type) for e in stored] == [("123", "systems.data"), ("456", "systems.data")]
         assert sorted(client.acks) == [(1, 1), (2, 1), (3, 1)]
+
+    @pytest.mark.asyncio
+    async def test_non_finite_readings_become_null(self, db: SQLDB):
+        """One bad reading must not cost the good ones in the same message."""
+        payload = b'{"ok": 1.5, "a": NaN, "b": -Infinity, "c": 1e999, "d": [NaN]}'
+        event = parse_data_message("systems/123/data", "123", payload)
+        assert event is not None
+        await write_events(db, [event])
+        [stored] = await outbox(db)
+        expected = {"ok": 1.5, "a": None, "b": None, "c": None, "d": [None]}
+        assert stored.payload is not None
+        assert stored.payload.data == expected
+        assert json.loads(message_value(stored))["data"] == expected  # as sent to kafka
 
     def test_payload_round_trips_from_schema(self):
         data = SystemDataSchema(data={"a": 1})

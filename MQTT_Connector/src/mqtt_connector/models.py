@@ -34,9 +34,19 @@ class SystemSchema(BaseModel):
 
 
 class SystemDataSchema(BaseModel):
-    model_config = ConfigDict(from_attributes=True, validate_assignment=True)
+    # ser_json_inf_nan: NaN and infinity readings become null in the outbox and in kafka.
+    model_config = ConfigDict(
+        from_attributes=True, validate_assignment=True, ser_json_inf_nan="null"
+    )
     dedup_id: UUID = Field(default_factory=uuid4)
     data: dict # form of sensor_name: value
+
+
+class SystemDataMessage(SystemDataSchema):
+    """The kafka message value on systems.data: the stored payload plus its receive time."""
+    # The outbox row's created_ts, so it is the same on every retry and replay.
+    received_ts: UTCDateTime
+
 
 class EventSchema(BaseModel):
     ## Kafka event schema; for transmitting events onto the broker. 

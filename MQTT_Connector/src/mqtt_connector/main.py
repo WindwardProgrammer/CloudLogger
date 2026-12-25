@@ -34,6 +34,7 @@ from mqtt_connector.outbox_writer import OutboxWriter, PendingMessage
 
 DATA_EVENT_TYPE = "systems.data"  # the kafka topic data events are published to
 QOS = 1  # at-least-once: the broker resends until we ack
+MAX_DATA_DEPTH = 32  # nesting allowed in a payload; sensor data is normally flat
 
 
 @dataclass
@@ -46,7 +47,26 @@ class ListenerContext:
 
 
 
+def check_storable(value: object, depth: int = 0) -> None:
+    """Raise ValueError if a parsed JSON value can't be stored in the outbox.
 
+    json.loads accepts NUL, unpaired surrogates and very deep nesting, but they make the
+    outbox write fail. The writer retries a failed batch forever, so one would block
+    every message behind it.
+    NaN and infinity are let through: SystemDataSchema stores them as null, and the
+    consumer's data validation deals with them.
+    """
+    if depth > MAX_DATA_DEPTH:
+        raise ValueError(f"nested more than {MAX_DATA_DEPTH} levels deep")
+    if isinstance(value, str) and any(c == "\0" or "\ud800" <= c <= "\udfff" for c in value):
+        raise ValueError(f"NUL or unpaired surrogate in string {value[:50]!r}")
+    if isinstance(value, dict):
+        for key, item in value.items():
+            check_storable(key, depth + 1)
+            check_storable(item, depth + 1)
+    elif isinstance(value, list):
+        for item in value:
+            check_storable(item, depth + 1)
 
 
 def parse_data_message(topic: str, system_id: str, payload: bytes | bytearray) -> EventSchema | None:
@@ -60,6 +80,15 @@ def parse_data_message(topic: str, system_id: str, payload: bytes | bytearray) -
         data = json.loads(payload)
     except ValueError as e:  # JSONDecodeError, or bytes that aren't UTF-8/16/32
         print(f"Invalid JSON on {topic}: {e}; payload={payload[:200]!r}")
+        return None
+    except RecursionError:
+        print(f"JSON nested too deeply on {topic}; payload={payload[:200]!r}")
+        return None
+
+    try:
+        check_storable(data)
+    except ValueError as e:
+        print(f"Unstorable data on {topic}: {e}; payload={payload[:200]!r}")
         return None
 
     try:

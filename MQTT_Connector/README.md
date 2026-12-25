@@ -32,8 +32,9 @@ Published channels:
 Systems.Data:
 ```
 Key: str, System ID
-Value: JSON {uuid: uuid
-data: dict{sensor_name: value}}
+Value: JSON {dedup_id: uuid
+data: dict{sensor_name: value} (NaN and infinity readings are sent as null)
+received_ts: ISO 8601 UTC time the connector received the message}
 ```
 
 

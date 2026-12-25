@@ -21,7 +21,7 @@ from confluent_kafka import KafkaError, Message, Producer
 
 from mqtt_connector.common import Settings, get_settings, setup_db
 from mqtt_connector.db_connectors.base_db import BaseDB
-from mqtt_connector.models import EventSchema
+from mqtt_connector.models import EventSchema, SystemDataMessage
 
 
 def producer_conf(settings: Settings) -> dict:
@@ -32,6 +32,16 @@ def producer_conf(settings: Settings) -> dict:
         "retries": 5,
         "retry.backoff.ms": 1000,
     }
+
+
+def message_value(event: EventSchema) -> str:
+    """The kafka message value for an outbox event: its payload plus received_ts, as JSON.
+    "null" for an event without a payload."""
+    if event.payload is None:
+        return "null"
+    return SystemDataMessage(
+        **event.payload.model_dump(), received_ts=event.created_ts
+    ).model_dump_json()
 
 
 async def relay_batch(
@@ -57,7 +67,7 @@ async def relay_batch(
             producer.produce(
                 topic=event.event_type,
                 key=event.key,
-                value=event.payload.model_dump_json() if event.payload is not None else "null",
+                value=message_value(event),
                 # bind event.id now; a bare lambda would capture the loop variable.
                 on_delivery=lambda err, msg, event_id=event.id: on_delivery(
                     err, msg, event_id
