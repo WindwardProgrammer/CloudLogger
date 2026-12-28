@@ -1,0 +1,32 @@
+[project]
+name = "influx"
+version = "1.0.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Morgan Edlund", email = "72037677+MorganEdlund@users.noreply.github.com" }
+]
+requires-python = ">=3.15"
+dependencies = [
+    "alembic>=1.20.1",
+    "confluent-kafka>=2.16.2",
+    "fastapi[standard]>=0.168.0",
+    "psycopg[binary]>=3.3.10",
+    "pydantic>=2.14.4",
+    "pylint>=4.2.0",
+    "pytest-asyncio>=1.5.0",
+    "ruff>=0.17.7",
+    "sqlalchemy[asyncio]>=2.1.10",
+]
+
+[project.scripts]
+influx = "influx:main"
+
+[build-system]
+requires = ["uv_build>=0.13.14,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
