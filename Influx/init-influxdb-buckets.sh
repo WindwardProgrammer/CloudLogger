@@ -44,9 +44,11 @@ fi
 
 echo "✓ Organization ID: $ORG_ID"
 
-# Create bucket function
+# Create bucket function: create_bucket <name> [retention in seconds; 0 = keep forever]
+# Only applies to new buckets: the retention of an existing bucket is not changed.
 create_bucket() {
     BUCKET_NAME="$1"
+    RETENTION_S="${2:-0}"
     
     echo "Checking if bucket '$BUCKET_NAME' exists..."
     
@@ -66,14 +68,16 @@ create_bucket() {
     CREATE_RESPONSE=$(curl -s -X POST "http://influxdb2:8086/api/v2/buckets" \
         -H "Content-Type: application/json" \
         -H "Authorization: Token $TOKEN" \
-        -d "{\"name\": \"$BUCKET_NAME\", \"orgID\": \"$ORG_ID\"}")
+        -d "{\"name\": \"$BUCKET_NAME\", \"orgID\": \"$ORG_ID\", \"retentionRules\": [{\"type\": \"expire\", \"everySeconds\": $RETENTION_S}]}")
     
     echo "Response: $CREATE_RESPONSE"
     echo "✓ Bucket '$BUCKET_NAME' created"
 }
 
 # Create both buckets
-create_bucket "Inbox"
+# Inbox: 7 days retention. Needs to clear itself for stability.
+# TODO: Separate chron script for clearing out successfully processed messages. 
+create_bucket "Inbox" $((7 * 24 * 60 * 60))
 create_bucket "Data"
 
 echo ""
