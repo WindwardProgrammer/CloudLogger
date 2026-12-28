@@ -6,6 +6,6 @@ services:
       - app-network 
     depends_on:
       init_kafka:
-        condition: service_completed_successfully # systems.data exists
+        condition: service_completed_successfully # systems.data and deadletters exist
       kafka-broker:
         condition: service_healthy

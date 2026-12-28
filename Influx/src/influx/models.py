@@ -3,10 +3,11 @@
 
 
 from datetime import UTC, datetime
+from math import isfinite
 from typing import Annotated
 from uuid import UUID
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -60,20 +61,38 @@ class EventSchema(BaseModel):
     event_type: str
     payload: dict | None # event information; can be empty for events that don't require payload.
 
+def _check_name(name: str) -> str:
+    """Refuse names InfluxDB can't store: it drops a field called "time", and
+    line protocol can't hold control characters or a trailing backslash.
+    Sys names should be validated by the UserDB, but we sanity check. """
+    if not name or name == "time" or name.endswith("\\") or not name.isprintable():
+        raise ValueError(f"unusable name {name[:50]!r}")
+    return name
+
+
+# A system id or sensor name.
+Name = Annotated[str, AfterValidator(_check_name)]
+
+
 class SystemDataMessage(BaseModel):
-    """The kafka message value on systems.data, as sent by the MQTT connector.
-    Only the envelope is checked here; validating the readings is main.py's job."""
+    """The kafka message value on systems.data, as sent by the MQTT connector."""
     dedup_id: UUID  # unique per message, and the same on every redelivery
     received_ts: UTCDateTime  # when the connector received it
-    data: dict  # sensor_name: value; null means the reading was NaN or infinity
+    # Everything becomes a float (true -> 1.0, "20.5" -> 20.5). InfluxDB fixes a field's
+    # type on its first write, so a mix of 20 and 20.5 would get later readings refused.
+    data: dict[Name, float | None]
+
+    @field_validator("data")
+    @classmethod
+    def _keep_real_readings(cls, data: dict[str, float | None]) -> dict[str, float | None]:
+        """Drop null, NaN and infinity: the sensor had no valid reading."""
+        readings = {k: v for k, v in data.items() if v is not None and isfinite(v)}
+        if not readings:
+            raise ValueError("no sensor has a valid reading")
+        return readings
 
 
-class InboxSchema(BaseModel):
-    ## Inbox schema; for storing events received from the broker. 
-    model_config = ConfigDict(from_attributes=True, validate_assignment=True)
-    id: UUID  # the producer's dedup_id
-    key: str  # kafka message key; the system id for systems.data
-    created_ts: UTCDateTime  # when the event happened (received_ts), not when we stored it
-    processed_ts: UTCDateTime | None = None # None when not processed; timestamp once processed.
-    event_type: str
-    payload: dict | None # event information; can be empty for events that don't require payload.
+class SystemReading(BaseModel):
+    """One validated systems.data message, ready to store."""
+    system_id: Name
+    message: SystemDataMessage

@@ -2,7 +2,7 @@
 test_db.py
 
 Tests for the parts every backend shares: the BaseDB interface, the timestamp type and
-backend selection. The InfluxDB inbox write is tested in test_consumer.py.
+backend selection. The InfluxDB write is tested in test_consumer.py.
 """
 
 from datetime import UTC, datetime, timedelta, timezone
@@ -13,15 +13,13 @@ from pydantic import ValidationError
 
 from influx.common import Settings
 from influx.db_connectors.base_db import BaseDB
-from influx.models import EventSchema, InboxSchema
+from influx.models import EventSchema, SystemDataMessage, SystemReading
 
 NOON = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 
 
-def make_inbox_event(created_ts: datetime = NOON) -> InboxSchema:
-    return InboxSchema(
-        id=uuid4(), key="sys-001", created_ts=created_ts, event_type="systems.data", payload={}
-    )
+def make_message(received_ts: datetime = NOON) -> SystemDataMessage:
+    return SystemDataMessage(dedup_id=uuid4(), received_ts=received_ts, data={"sensor_1": 1.0})
 
 
 def make_outbox_event() -> EventSchema:
@@ -44,9 +42,7 @@ class TestBaseDBUnimplemented:
             ("add_new_outbox_event", (None, make_outbox_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_outbox_event())),
-            ("add_new_inbox_event", (None, make_inbox_event())),
-            ("get_inbox_events", (None,)),
-            ("mark_inbox_processed", (None, [])),
+            ("write_reading", (SystemReading(system_id="sys-001", message=make_message()),)),
         ],
     )
     async def test_raises_not_implemented(self, method: str, args: tuple):
@@ -56,13 +52,13 @@ class TestBaseDBUnimplemented:
 
 class TestUTCDateTime:
     def test_naive_is_assumed_utc(self):
-        assert make_inbox_event(datetime(2026, 1, 1, 12, 0)).created_ts == NOON
+        assert make_message(datetime(2026, 1, 1, 12, 0)).received_ts == NOON
 
     def test_aware_is_converted_to_utc(self):
         minus_five = timezone(timedelta(hours=-5))
-        event = make_inbox_event(datetime(2026, 1, 1, 7, 0, tzinfo=minus_five))
-        assert event.created_ts == NOON
-        assert event.created_ts.utcoffset() == timedelta(0)
+        message = make_message(datetime(2026, 1, 1, 7, 0, tzinfo=minus_five))
+        assert message.received_ts == NOON
+        assert message.received_ts.utcoffset() == timedelta(0)
 
 
 def test_unknown_backend_fails(monkeypatch):

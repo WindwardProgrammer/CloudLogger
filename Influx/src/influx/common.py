@@ -32,7 +32,7 @@ class Settings(BaseSettings):
     influx_url: str = "http://influxdb2:8086"
     # Org and bucket names are case-sensitive.
     influx_org: str = "testOrg"
-    influx_inbox_bucket: str = "Inbox"
+    influx_bucket: str = "Data"
     # The token is read from the docker secret, unless INFLUX_TOKEN is set directly.
     influx_token: SecretStr | None = None
     influx_token_file: Path = Path("/run/secrets/influxdb2-admin-token")
@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     kafka_topics: list[str] = ["systems.data"]
     consumer_poll_timeout_s: float = 1.0
     consumer_retry_backoff_s: float = 5.0  # wait after a failed write before retrying it
+    deadletter_topic: str = "deadletters"  # invalid messages are copied here
+    deadletter_timeout_s: float = 10.0  # max wait for kafka to confirm a dead letter
 
 
 @lru_cache
@@ -80,7 +82,7 @@ def setup_db(settings: Settings | None = None) -> BaseDB:
                 url=settings.influx_url,
                 token=influx_token(settings),
                 org=settings.influx_org,
-                inbox_bucket=settings.influx_inbox_bucket,
+                bucket=settings.influx_bucket,
             )
         case _:
             raise KeyError(f"Bad Key defined for DB backend! {settings.db_backend!r}")

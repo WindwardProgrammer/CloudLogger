@@ -74,10 +74,7 @@ create_bucket() {
     echo "✓ Bucket '$BUCKET_NAME' created"
 }
 
-# Create both buckets
-# Inbox: 7 days retention. Needs to clear itself for stability.
-# TODO: Separate chron script for clearing out successfully processed messages. 
-create_bucket "Inbox" $((7 * 24 * 60 * 60))
+# Create buckets
 create_bucket "Data"
 
 echo ""
