@@ -1,0 +1,10 @@
+{
+    "folders": [
+        { "name": "root", "path": "." },
+        { "path": "db" },
+        { "path": "notifier" },
+        { "path": "MQTT_Connector" },
+        { "path": "Influx" }
+    ],
+    "settings": {}
+}

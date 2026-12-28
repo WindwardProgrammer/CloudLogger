@@ -2,20 +2,21 @@
 """
 consumer.py
 
-Inbox consumer: pulls new events from kafka and loads them onto the server for processing.
+Inbox consumer: pulls system data from kafka (systems.data) and stores each message as
+an event in the InfluxDB inbox bucket, for main.py to validate and process.
 
 Run as its own process/container:  python -m influx.consumer
 
-Per message: store it in the inbox (one DB transaction), then commit its offset.
-- Stored or already stored (redelivery): commit.
-- Invalid (bad JSON, no key, ...): logged and committed; it would never succeed.
+Per message: store it in the inbox, then commit its offset.
+- Stored: commit.
+- Invalid (bad JSON, no key, refused by the DB, ...): logged and committed; it would
+  never succeed.
 - DB error: not committed; the consumer rewinds to the message and retries it.
-A crash between the DB commit and the offset commit just means kafka redelivers the
-message, and the inbox's primary key (the producer's outbox id) drops the repeat.
+A crash between the DB write and the offset commit just means kafka redelivers the
+message, and storing it again overwrites the same point (see influx_db.py).
 """
 
 import asyncio
-import json
 import signal
 
 from confluent_kafka import (
@@ -28,8 +29,8 @@ from confluent_kafka import (
 from pydantic import ValidationError
 
 from influx.common import Settings, get_settings, setup_db
-from influx.db_connectors.base_db import BaseDB
-from influx.models import InboxSchema
+from influx.db_connectors.base_db import BaseDB, EventRejectedError
+from influx.models import InboxSchema, SystemDataMessage
 
 
 def consumer_conf(settings: Settings) -> dict:
@@ -57,49 +58,42 @@ def rewind_to(consumer: Consumer, message: Message) -> None:
 async def process_message(db: BaseDB, message: Message) -> bool:
     """Store one kafka message in the inbox.
 
-    The relay sends the outbox id as the message key, the event type as the topic,
-    and only the event payload (JSON) as the value; the id is NOT inside the payload.
+    The topic is the event type, the key is the system id, and the value is a
+    SystemDataMessage as JSON. The key repeats; dedup_id is what identifies a message.
 
-    Returns False for a message that can't be turned into an InboxSchema (missing key
-    or topic, non-JSON value, non-numeric key). Returns True once the event is in the
-    inbox, including when an earlier delivery of it is already there.
-    Database errors are not caught: they propagate to the caller.
+    Returns False for a message that can never be stored: no topic or key, a value that
+    isn't a SystemDataMessage, or an event the database refuses.
+    Returns True once the event is in the inbox.
+    Other database errors are not caught: they propagate to the caller.
     """
-    topic = message.topic()
-    key = message.key()
-    if topic is None or key is None:
-        print(f"Received message without topic/key: topic={topic!r} key={key!r}")
-        return False
-
-    raw = message.value()
-    try:
-        # A None payload is valid: the relay sends json.dumps(None) == "null" for events
-        # without one, and a message with no value at all means the same thing.
-        payload = json.loads(raw) if raw is not None else None
-    except (UnicodeDecodeError, json.JSONDecodeError) as e:
-        print(f"Received non-JSON payload on {topic} key={key!r}: {e}")
-        return False
-    if payload is not None and not isinstance(payload, dict):
-        print(f"Received payload that is not a JSON object on {topic} key={key!r}: {payload!r}")
+    topic, raw_key, raw = message.topic(), message.key(), message.value()
+    if topic is None or not raw_key or raw is None:
+        print(f"Received message without topic/key/value: topic={topic!r} key={raw_key!r}")
         return False
 
     try:
-        # The key is the outbox id as text ("42"); pydantic converts it to int.
-        event = InboxSchema.model_validate(
-            {"id": key.decode("utf-8"), "event_type": topic, "payload": payload}
-        )
+        key = raw_key.decode("utf-8")
+        data_message = SystemDataMessage.model_validate_json(raw)
     except (UnicodeDecodeError, ValidationError) as e:
-        print(f"Failed to validate message on {topic} key={key!r}: {e}")
+        print(f"Failed to validate message on {topic} key={raw_key!r}: {e}")
         return False
 
-    with db.session() as session:
-        stored = await db.add_new_inbox_event(session, event)
-        session.commit()
+    event = InboxSchema(
+        id=data_message.dedup_id,
+        key=key,
+        created_ts=data_message.received_ts,
+        event_type=topic,
+        payload=data_message.data,
+    )
 
-    if stored:
-        print(f"Stored event in inbox: {event.id} : {event.event_type}")
-    else:
-        print(f"Skipped redelivered event: {event.id} : {event.event_type}")
+    try:
+        with db.session() as session:
+            await db.add_new_inbox_event(session, event)
+    except EventRejectedError as e:
+        print(f"Database refused message on {topic} key={key!r}: {e}")
+        return False
+
+    print(f"Stored event in inbox: {event.id} : {event.event_type} : {event.key}")
     return True
 
 
@@ -167,8 +161,8 @@ async def main() -> None:
                         )
 
                     # Commit only this message, and wait for kafka to confirm it. If the
-                    # commit fails (e.g. a rebalance), the message is redelivered and the
-                    # inbox's primary key drops the repeat.
+                    # commit fails (e.g. a rebalance), the message is redelivered and
+                    # overwrites the same inbox point.
                     try:
                         consumer.commit(message=message, asynchronous=False)
                     except KafkaException as e:

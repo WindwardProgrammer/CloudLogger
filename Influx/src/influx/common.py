@@ -1,8 +1,8 @@
 """
 common.py
 
-Shared startup helpers for every process built from this image (the API and the
-kafka relay): config loading and DB backend selection.
+Shared startup helpers for every process built from this image (the consumer, the
+API and the kafka relay): config loading and DB backend selection.
 
 Config comes from environment variables (compose's env_file), falling back to a
 local .env file in the working directory for runs outside docker. Names are
@@ -10,12 +10,14 @@ case-insensitive: DB_BACKEND -> db_backend, etc.
 """
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
+from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from influx.db_connectors.base_db import BaseDB
-from influx.db_connectors.sql_db import SQLDB
+from influx.db_connectors.influx_db import InfluxDB
 
 
 class Settings(BaseSettings):
@@ -26,9 +28,14 @@ class Settings(BaseSettings):
     )
 
     ### Database
-    # Required: no default, so a missing/typo'd value fails loudly at startup.
-    db_backend: Literal["sqlite", "postgres"]
-    database_url: str = "sqlite:////code/data/app.db"  # on the db_data volume
+    db_backend: Literal["influx"] = "influx"
+    influx_url: str = "http://influxdb2:8086"
+    # Org and bucket names are case-sensitive.
+    influx_org: str = "testOrg"
+    influx_inbox_bucket: str = "Inbox"
+    # The token is read from the docker secret, unless INFLUX_TOKEN is set directly.
+    influx_token: SecretStr | None = None
+    influx_token_file: Path = Path("/run/secrets/influxdb2-admin-token")
 
     ### Kafka relay
     kafka_bootstrap_servers: str = "kafka-broker:29092"
@@ -40,21 +47,40 @@ class Settings(BaseSettings):
 
     ### Kafka consumer
     kafka_group_id: str = "influx_db_backend"
+    kafka_topics: list[str] = ["systems.data"]
+    consumer_poll_timeout_s: float = 1.0
+    consumer_retry_backoff_s: float = 5.0  # wait after a failed write before retrying it
 
 
 @lru_cache
 def get_settings() -> Settings:
     """Load settings once per process."""
-    return Settings()  # type: ignore[call-arg]  # required fields come from env
+    return Settings()
+
+
+def influx_token(settings: Settings) -> str:
+    """The InfluxDB API token. Raises if it is missing or empty."""
+    if settings.influx_token is not None:
+        token = settings.influx_token.get_secret_value()
+    else:
+        token = settings.influx_token_file.read_text(encoding="utf-8")
+    token = token.strip().strip('"')
+    if not token:
+        raise ValueError("The InfluxDB token is empty")
+    return token
 
 
 def setup_db(settings: Settings | None = None) -> BaseDB:
-    """Build the DB backend named by DB_BACKEND, connected to DATABASE_URL."""
+    """Build the DB backend named by DB_BACKEND, connected to INFLUX_URL."""
     settings = settings or get_settings()
 
     match settings.db_backend:
-        case "sqlite" | "postgres":
-            # Same SQLAlchemy implementation; DATABASE_URL picks the dialect.
-            return SQLDB(settings.database_url)
+        case "influx":
+            return InfluxDB(
+                url=settings.influx_url,
+                token=influx_token(settings),
+                org=settings.influx_org,
+                inbox_bucket=settings.influx_inbox_bucket,
+            )
         case _:
             raise KeyError(f"Bad Key defined for DB backend! {settings.db_backend!r}")

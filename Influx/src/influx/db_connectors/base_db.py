@@ -8,54 +8,17 @@
 """
 from typing import Any
 
-from influx.models import EventSchema, SystemSchema, UserSchema
+from influx.models import EventSchema, SystemSchema, UserSchema, InboxSchema
+
+
+class EventRejectedError(Exception):
+    """The database refused an event for good: storing it again would fail the same way."""
 
 
 class BaseDB:
     db_name: str = "base_db"
 
-    ### Users
-
-    async def get_user(self, id: int) -> UserSchema | None:
-        """Get a user by their id. Returns None if the user does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_user called!")
-
-    async def set_user(self, user: UserSchema) -> UserSchema:
-        """Create a user. The backend assigns the id (any id on `user` is ignored).
-        Returns the stored user, including its new id."""
-        raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
-
-    ### Systems
-
-    async def get_system(self, id: str) -> SystemSchema | None:
-        """Get a system by its id. Returns None if the system does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_system called!")
-
-    async def set_system(self, sys: SystemSchema) -> bool:
-        """Set a system. Returns True if the system was added, False otherwise."""
-        raise NotImplementedError(f"{self.db_name}: Base Method set_system called!")
-
-    ### WorksOn (user <-> system relation)
-
-    async def set_works_on(
-        self, user_id: int, sys_id: str, notifications_enabled: bool = True
-    ) -> bool:
-        """Link a user to a system. Returns False if either side does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method set_works_on called!")
-
-    async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
-        """All systems a user works on. None if the user does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_user_systems called!")
-
-    async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
-        """All users working on a system. None if the system does not exist."""
-        raise NotImplementedError(f"{self.db_name}: Base Method get_system_engineers called!")
-
-
-    ### Outbox table
-    # Outbox methods take a backend-specific session (from self.session()) and do not
-    # commit; the caller owns the transaction.
-
+    ### In/Outbox
     def session(self) -> Any:
         """Open a backend session/transaction handle, usable as a context manager."""
         raise NotImplementedError(f"{self.db_name}: Base Method session called!")
@@ -76,3 +39,30 @@ class BaseDB:
     async def update_outbox_event(self, session: Any, event: EventSchema) -> bool:
         """Write the event's published_ts. Returns False if the event does not exist."""
         raise NotImplementedError(f"{self.db_name}: Base Method update_outbox_event called!")
+
+
+    async def add_new_inbox_event(self, session: Any, event: InboxSchema) -> bool:
+        """Add an event to the inbox. Storing the same event again must be harmless.
+        Returns False if the backend can tell it was already there, otherwise True.
+        Raises EventRejectedError if the event can never be stored."""
+        raise NotImplementedError(f"{self.db_name}: Base Method add_new_inbox_event called!")
+
+    async def get_inbox_events(
+        self,
+        session: Any,
+        pending: bool = True,
+        limit: int | None = 100,
+        event_types: list[str] | None = None,
+    ) -> list[InboxSchema]:
+        """Events in the inbox table, oldest first.
+        If pending is True, only returns events that have not been processed yet.
+        If event_types is given, only returns events of those types.
+        Empty list if no events.
+        """
+        raise NotImplementedError(f"{self.db_name}: Base Method get_inbox_events called!")
+
+    async def mark_inbox_processed(self, session: Any, ids: list[int]) -> bool:
+        """Set processed_ts to now (UTC) on the inbox events with these ids.
+        Unknown ids are ignored. Caller commits."""
+        raise NotImplementedError(f"{self.db_name}: Base Method mark_inbox_processed called!")
+
