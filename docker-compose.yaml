@@ -9,6 +9,9 @@ include:
   - path:
       - MQTT_Connector/docker-compose.yaml
       - mqtt_connector.override.yaml
+  - path:
+      - Influx/docker-compose.yaml
+      - influx.override.yaml
 services:
 
   nginx:

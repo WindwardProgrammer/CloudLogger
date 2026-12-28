@@ -117,7 +117,11 @@ async def main() -> None:
         while not stop.is_set():
             try:
                 # poll() itself waits up to the timeout for a message, so no extra sleep is needed.
-                message = consumer.poll(timeout=settings.consumer_poll_timeout_s)
+                # It runs in a thread because it blocks: on the event loop it would keep the
+                # SIGTERM handler from ever running, and docker would have to kill us.
+                message = await asyncio.to_thread(
+                    consumer.poll, timeout=settings.consumer_poll_timeout_s
+                )
 
             except Exception as e:  #noqa: BLE001 # keep the consumer alive; poll again.
                 print(f"Kafka poll failed: {e!r}")

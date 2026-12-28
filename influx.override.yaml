@@ -1,0 +1,11 @@
+# Overrides for services included from Influx/docker-compose.yaml.
+# Applied via the include entry in docker-compose.yaml.
+services:
+  influx-consumer:
+    networks:
+      - app-network 
+    depends_on:
+      init_kafka:
+        condition: service_completed_successfully # systems.data exists
+      kafka-broker:
+        condition: service_healthy

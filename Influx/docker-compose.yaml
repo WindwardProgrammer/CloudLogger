@@ -89,6 +89,25 @@ services:
     volumes:
       - ./init-influxdb-buckets.sh:/docker-entrypoint-initdb.d/init-influxdb-buckets.sh:ro
 
+  # kafka (systems.data) -> the Inbox bucket. Reaches kafka through influx.override.yaml
+  # in the repo root, so it only works as part of the root compose.
+  influx-consumer:
+    build:
+      context: .
+      dockerfile: API_dockerfile
+    container_name: influx_consumer
+    env_file:
+      - path: .env
+        required: false # every setting has a default; see .env.example
+    networks:
+      - influx-net
+    depends_on:
+      influxdb-init:
+        condition: service_completed_successfully # the Inbox bucket exists
+    secrets:
+      - influxdb2-admin-token
+    restart: unless-stopped
+
   # grafana:
   #   image: grafana/grafana-enterprise
   #   container_name: grafana
@@ -114,8 +133,6 @@ services:
 
 
 volumes:
-  db_data:
-  pg_data:
   grafana-storage:
   influxdb2-data:
   influxdb2-config:
@@ -123,17 +140,11 @@ volumes:
 
 
 networks:
-  postgres_network:
-    driver: bridge
   influx-net:
     driver: bridge
 
 
 secrets:
-  db_password:
-    file: ./secrets/postgres_password
-  db_user:
-    file: ./secrets/postgres_user
   influxdb2-admin-username:
     file: ./secrets/.env.influxdb2-admin-username
   influxdb2-admin-password:
