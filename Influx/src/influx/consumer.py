@@ -13,9 +13,9 @@ it to InfluxDB.
 
 Per message:
 - VALID: written to the Data bucket, then its offset is committed.
-- INVALID (bad JSON, no key, a reading that isn't a number, refused by InfluxDB, ...):
-  copied to the deadletters topic, then committed.
-- InfluxDB or kafka error: not committed; the consumer rewinds and retries the message.
+- INVALID (bad JSON, a reading that isn't a number, a system that isn't in the user DB,
+  refused by InfluxDB, ...): copied to the deadletters topic, then committed.
+- InfluxDB, user DB or kafka error: not committed; the consumer rewinds and retries the message.
 A crash before the commit means kafka redelivers the message. A valid one overwrites the
 same point (see influx_db.py); an invalid one can end up in deadletters twice.
 """
@@ -36,6 +36,7 @@ from pydantic import ValidationError
 from influx.common import Settings, get_settings, setup_db
 from influx.db_connectors.base_db import BaseDB, ReadingRejectedError
 from influx.models import SystemDataMessage, SystemReading
+from influx.system_registry import SystemRegistry
 
 MAX_REASON_LENGTH = 1000
 
@@ -133,15 +134,22 @@ def send_to_deadletters(
 
 
 async def process_message(
-    db: BaseDB, producer: Producer, message: Message, settings: Settings
+    db: BaseDB,
+    registry: SystemRegistry,
+    producer: Producer,
+    message: Message,
+    settings: Settings,
 ) -> bool:
     """Store a VALID message, or send an INVALID one to deadletters.
 
     Returns whether it was valid. Either way the message is safely stored somewhere, and
-    its offset can be committed. Database and kafka errors propagate: retry the message.
+    its offset can be committed. Database, user DB and kafka errors propagate: retry the
+    message.
     """
     try:
         reading = validate(message)
+        if not await registry.exists(reading.system_id):
+            raise InvalidMessageError(f"unknown system {reading.system_id!r}")
         await db.write_reading(reading)
     except (InvalidMessageError, ReadingRejectedError) as e:
         print(
@@ -165,6 +173,9 @@ async def main() -> None:
     db: BaseDB = setup_db(settings)
     consumer = Consumer(consumer_conf(settings))
     producer = Producer(producer_conf(settings))
+    registry = SystemRegistry(
+        settings.user_db_url, settings.system_cache_ttl_s, settings.user_db_timeout_s
+    )
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -204,7 +215,7 @@ async def main() -> None:
 
                 else:
                     try:
-                        await process_message(db, producer, message, settings)
+                        await process_message(db, registry, producer, message, settings)
                     except Exception as e:  # noqa: BLE001 # DB down etc.: retry this message.
                         print(
                             f"Processing failed, retrying in "
@@ -229,6 +240,7 @@ async def main() -> None:
 
     finally:
         consumer.close()
+        await registry.close()
 
 
 if __name__ == "__main__":

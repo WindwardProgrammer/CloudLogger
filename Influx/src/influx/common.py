@@ -53,6 +53,11 @@ class Settings(BaseSettings):
     deadletter_topic: str = "deadletters"  # invalid messages are copied here
     deadletter_timeout_s: float = 10.0  # max wait for kafka to confirm a dead letter
 
+    ### User DB API (db/), to check that systems exist
+    user_db_url: str = "http://db_api:80"
+    user_db_timeout_s: float = 5.0
+    system_cache_ttl_s: float = 60.0 * 60  # time between checks; systems are *mostly* stagnant once known
+
 
 @lru_cache
 def get_settings() -> Settings:

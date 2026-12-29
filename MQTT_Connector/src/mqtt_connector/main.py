@@ -176,6 +176,7 @@ def build_client(settings: Settings, context: ListenerContext) -> mqtt.Client:
 
 
 def main() -> None:
+    print("Starting...")
     settings = get_settings()
     db = setup_db(settings)
 
@@ -197,8 +198,8 @@ def main() -> None:
     client.connect_async(
         settings.mqtt_broker_addr, settings.mqtt_broker_port, keepalive=settings.mqtt_keepalive
     )
-    client.loop_start()
-
+    e = client.loop_start()
+    print(f"loop start response: {e!r}")
     try:
         while not stop.wait(1.0):
             pass
