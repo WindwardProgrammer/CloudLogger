@@ -109,32 +109,33 @@ services:
       - influxdb2-admin-token
     restart: unless-stopped
 
-  # grafana:
-  #   image: grafana/grafana-enterprise
-  #   container_name: grafana
-  #   restart: unless-stopped
-  #   environment:
-  #     GF_SECURITY_ALLOW_EMBEDDING: true
-  #     INFLUXDB_TOKEN: /run/secrets/influxdb2-admin-token
-  #   secrets:
-  #     - influxdb2-admin-token
-  #   ports:
-  #     - 3000:3000
-  #   networks:
-  #     - influx-net
-  #   volumes:
-  #     - grafana-storage:/var/lib/grafana
-  #     - ./grafana/dashboards/dashboards.yaml:/etc/grafana/provisioning/dashboards/main.yaml
-  #     - ./grafana/dashboards:/var/lib/grafana/dashboards
-  #     - ./grafana/db/grafana.db:/var/lib/grafana/grafana.db   # Mounting the db allows for an extra default user
-  #   healthcheck:
-  #     test: ["CMD-SHELL", "curl -f localhost:3000/api/health && echo 'ready'"]
-  #     interval: 10s
-  #     retries: 30
+  grafana:
+    image: grafana/grafana-enterprise
+    container_name: grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ALLOW_EMBEDDING: true
+      INFLUXDB_TOKEN: /run/secrets/influxdb2-admin-token
+    secrets:
+      - influxdb2-admin-token
+    ports:
+      - 3000:3000
+    networks:
+      - influx-net
+    volumes:
+      - grafana-storage:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro #Data source/ dashboard provisioning
+      # - ./grafana/dashboards/dashboards.yaml:/etc/grafana/provisioning/dashboards/main.yaml
+      - ./grafana/dashboards:/var/lib/grafana/dashboards
+      # - ./grafana/db/grafana.db:/var/lib/grafana/grafana.db   # Mounting the db allows for an extra default user
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f localhost:3000/api/health && echo 'ready'"]
+      interval: 10s
+      retries: 30
 
 
 volumes:
-  grafana-storage:
+  grafana-storage: {}
   influxdb2-data:
   influxdb2-config:
 
