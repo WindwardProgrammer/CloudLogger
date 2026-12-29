@@ -16,6 +16,7 @@ services:
       - .env
     networks:
       - mqtt_postgres_network
+      - mqtt_mosquitto_network
     depends_on:
       mqtt-postgres:
         condition: service_healthy
@@ -88,10 +89,10 @@ services:
 
   mqtt-mosquitto:
     image: eclipse-mosquitto:latest
-    container_name: mosquitto
+    container_name: mqtt-mosquitto
     restart: unless-stopped
-    #ports:
-      # - "1883:1883"   # MQTT 
+    ports:
+      - "1883:1883"   # MQTT 
       # - "9001:9001"   # WebSockets
     volumes:
       - ./mosquitto:/mosquitto/config 
@@ -103,6 +104,9 @@ services:
       timeout: 5s
       retries: 6
       start_period: 5s
+    networks:
+      - mqtt_mosquitto_network
+
 volumes:
   mqtt_pg_data:
   mosquitto_data:
@@ -111,6 +115,8 @@ volumes:
 
 networks:
   mqtt_postgres_network:
+    driver: bridge
+  mqtt_mosquitto_network:
     driver: bridge
 
 secrets:

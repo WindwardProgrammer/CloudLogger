@@ -31,20 +31,20 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:////code/data/app.db"  # on the db_data volume
 
     ### Kafka relay
-    kafka_bootstrap_servers: str = "kafka-broker:29092"
+    kafka_bootstrap_servers: str = "kafkabroker:29092"
     kafka_client_id: str = "db_kafka_relay"
     relay_poll_interval_s: float = 1.0
     relay_batch_size: int = 100
     relay_flush_timeout_s: float = 30.0
 
     ### MQTT listener
-    mqtt_broker_addr: str = "mosquitto"
+    mqtt_broker_addr: str = "mqtt-mosquitto"
     mqtt_broker_port: int = 1883
     mqtt_keepalive: int = 60  # seconds; the broker drops us after ~1.5x this with no traffic
     # Fixed client id + persistent session: the broker keeps our subscription and
     # queues QoS 1 messages while we're down, and resends ones we never acked.
     mqtt_client_id: str = "mqtt_connector"
-    mqtt_topic: str = "systems/+/data"
+    mqtt_topic: str = "systems/#"
     mqtt_max_buffer_size: int = 1000  # messages waiting for the writer; full = backpressure
 
     ### Outbox writer

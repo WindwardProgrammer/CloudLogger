@@ -9,3 +9,5 @@ services:
         condition: service_completed_successfully # systems.data and deadletters exist
       kafka-broker:
         condition: service_healthy
+      db_api: # checks that systems exist
+        condition: service_started
