@@ -10,6 +10,7 @@ jobs:
             db: ${{ steps.filter.outputs.db }}
             notifier: ${{ steps.filter.outputs.notifier }}
             mqtt_connector: ${{ steps.filter.outputs.mqtt_connector }}
+            influxdb: $PP steps.filter.outputs.influxdb}}
         steps:
             - uses: actions/checkout@v4
             - uses: dorny/paths-filter@v3
@@ -22,6 +23,8 @@ jobs:
                         - "notifier/**"
                     mqtt_connector:
                         - "MQTT_Connector/**"
+                    influxdb:
+                        - "Influx/**"
 
     test-db:
         # path: db/*
@@ -139,5 +142,43 @@ jobs:
               run: docker compose run --rm mqtt-migrate alembic check
             - if: failure()
               run: docker compose logs
+            - if: always()
+              run: docker compose down -v --remove-orphans
+
+    test-influx:
+        # path: Influx/*
+        needs: changes
+        # if: ${{ needs.changes.outputs.influxdb == 'true'}} 
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: ./Influx/
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: create DB info
+              run: |
+                IF_USER=ci_user
+                IF_PASSWORD="$(openssl rand -hex 16)"
+                IF_TOKEN="$(openssl rand -hex 16)"
+                echo "::add-mask::$IF_PASSWORD"
+                echo "::add-mask::$IF_TOKEN"
+                mkdir -p secrets
+                printf '%s' "$IF_USER"          > secrets/.env.influxdb2-admin-username
+                printf '%s' "$IF_PASSWORD"      > secrets/.env.influxdb2-admin-password
+                printf '%s' "$IF_TOKEN"         > secrets/.env.influxdb2-admin-token
+                cat > .env <<EOF
+                DB_BACKEND = influx
+                DATABASE_URL = http://influxdb2:8086 
+                EOF
+
+            # db_api waits for the migrate service, so this also applies the
+            # migrations (alembic upgrade head) to real Postgres.
+            - name: compose up (runs migrations)
+              run: docker compose -f docker-compose.yaml  up -d --build --wait influx-consumer
+            - name: tests
+              run: docker exec -t influx-consumer uv run pytest
+            - if: failure()
+              run: docker compose logs 
             - if: always()
               run: docker compose down -v --remove-orphans
