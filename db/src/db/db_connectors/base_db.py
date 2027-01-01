@@ -8,7 +8,7 @@
 """
 from typing import Any
 
-from db.models import EventSchema, SystemSchema, UserSchema
+from db.models import AlertTypeSchema, EventSchema, SystemSchema, UserSchema
 
 
 class BaseDB:
@@ -21,9 +21,15 @@ class BaseDB:
         raise NotImplementedError(f"{self.db_name}: Base Method get_user called!")
 
     async def set_user(self, user: UserSchema) -> UserSchema:
-        """Create a user. The backend assigns the id (any id on `user` is ignored).
+        """Create a user. The backend assigns the id (any id on `user` is ignored,
+        and so are registered_alerts; add those with set_alert).
         Returns the stored user, including its new id."""
         raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
+
+    async def set_alert(self, alert: AlertTypeSchema) -> bool:
+        """Register an alert for a user. Registering the same one again changes nothing.
+        Returns False if the user does not exist."""
+        raise NotImplementedError(f"{self.db_name}: Base Method set_alert called!")
 
     ### Systems
 

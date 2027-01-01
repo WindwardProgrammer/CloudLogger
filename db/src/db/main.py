@@ -6,7 +6,7 @@ from pydantic import ValidationError
 
 from .common import setup_db
 from .db_connectors.base_db import BaseDB
-from .models import SystemSchema, UserSchema
+from .models import AlertRegistrationSchema, AlertTypeSchema, SystemSchema, UserSchema
 
 app = FastAPI(
     title="User/Notification Database",
@@ -60,6 +60,18 @@ async def create_new_user(name: str, company: str | None):
         return {"msg": "Success", "user": created}
     except ValidationError as e:
         raise HTTPException(status_code=404, detail=f"Invalid user. {e.errors()}; ")
+
+
+@app.post("/users/{user_id}/alerts")
+async def register_alert(user_id: int, registration: AlertRegistrationSchema):
+    """Register where to send a user's alerts: an email address, webhook or phone number.
+
+    Invalid registrations get a 422. Registering the same one twice is fine.
+    """
+    alert = AlertTypeSchema(user_id=user_id, **registration.model_dump())
+    if not await database.set_alert(alert):
+        raise HTTPException(status_code=404, detail="User not found")
+    return {"msg": "Success", "alert": alert}
 
 
 @app.get("/users/{user_id}/systems")

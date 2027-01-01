@@ -10,6 +10,7 @@ backend (Postgres, Mongo, ...) only needs a new subclass + fixture.
 Interface under test (base_db):
     get_user(id)                    -> UserSchema | None
     set_user(user)                  -> UserSchema (with DB-assigned id)
+    set_alert(alert)                -> bool   (False if no user)
     get_system(id)                  -> SystemSchema | None
     set_system(sys)                 -> bool
     set_works_on(user_id, sys_id)   -> bool   (False if either side missing)
@@ -22,6 +23,7 @@ Interface under test (base_db):
     update_outbox_event(session, event)             -> bool
 """
 
+import importlib
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta, timezone
 
@@ -30,7 +32,15 @@ from db.common import Settings, setup_db
 from db.db_connectors.base_db import BaseDB
 from db.db_connectors.sql_db import SQLDB, sqlBase
 from db.kafka_relay import relay_batch
-from db.models import EventSchema, SystemSchema, UserSchema
+from db.models import (
+    AlertRegistrationSchema,
+    AlertType,
+    AlertTypeSchema,
+    EventSchema,
+    SystemSchema,
+    UserSchema,
+)
+from fastapi.testclient import TestClient
 from pydantic import ValidationError
 
 ### Sample data
@@ -60,6 +70,12 @@ def make_system(sys_id: str = "sys-001", name: str = "Test System") -> SystemSch
     )
 
 
+def make_alert(
+    user_id: int = 1, type: AlertType = AlertType.EMAIL, path: str = "a@example.com"
+) -> AlertTypeSchema:
+    return AlertTypeSchema(user_id=user_id, type=type, path=path)
+
+
 def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
     return EventSchema(
         id=id,
@@ -86,6 +102,7 @@ class TestBaseDBUnimplemented:
         [
             ("get_user", (1,)),
             ("set_user", (make_user(),)),
+            ("set_alert", (make_alert(),)),
             ("get_system", ("sys-001",)),
             ("set_system", (make_system(),)),
             ("set_works_on", (1, "sys-001")),
@@ -162,6 +179,40 @@ class TestBaseDB:
         assert got is not None and got.signup_ts is not None
         assert got.signup_ts == datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
         assert got.signup_ts.utcoffset() == timedelta(0)
+
+    # --- Alerts ---
+
+    @pytest.mark.asyncio
+    async def test_alerts_stored_on_user(self, db: BaseDB):
+        _, user_id = await store_user(db)
+        _, other_id = await store_user(db, "Other")
+        alerts = [
+            make_alert(user_id, AlertType.EMAIL, "a@example.com"),
+            make_alert(user_id, AlertType.EMAIL, "b@example.com"),  # two of one type
+            make_alert(user_id, AlertType.WEBHOOK, "https://hooks.example.com/x"),
+            make_alert(user_id, AlertType.SMS, "+15551234567"),
+        ]
+        for alert in alerts:
+            assert await db.set_alert(alert) is True
+
+        got = await db.get_user(user_id)
+        other = await db.get_user(other_id)
+        assert got is not None and other is not None
+        assert sorted(got.registered_alerts, key=lambda a: (a.type.value, a.path)) == alerts
+        assert other.registered_alerts == []
+
+    @pytest.mark.asyncio
+    async def test_alert_registered_twice_is_stored_once(self, db: BaseDB):
+        _, user_id = await store_user(db)
+        for _ in range(2):
+            assert await db.set_alert(make_alert(user_id)) is True
+        got = await db.get_user(user_id)
+        assert got is not None
+        assert got.registered_alerts == [make_alert(user_id)]
+
+    @pytest.mark.asyncio
+    async def test_alert_missing_user(self, db: BaseDB):
+        assert await db.set_alert(make_alert(999)) is False
 
     # --- Systems ---
 
@@ -372,6 +423,92 @@ class TestUTCDateTime:
         assert user.signup_ts is not None
         assert user.signup_ts.tzinfo == UTC
         assert user.signup_ts.hour == 12
+
+
+class TestAlertValidation:
+    @pytest.mark.parametrize(
+        "type, path, stored",
+        [
+            (AlertType.EMAIL, " Ann@EXAMPLE.com ", "Ann@example.com"),
+            (AlertType.SMS, "+1 (555) 123-4567", "+15551234567"),
+            (AlertType.SMS, "+44.20.7946.0958", "+442079460958"),
+            (AlertType.WEBHOOK, "https://Hooks.Slack.com/a/B?c=D", "https://hooks.slack.com/a/B?c=D"),
+            (AlertType.WEBHOOK, "https://8.8.8.8/x", "https://8.8.8.8/x"),
+        ],
+    )
+    def test_valid(self, type: AlertType, path: str, stored: str):
+        assert AlertRegistrationSchema(type=type, path=path).path == stored
+
+    @pytest.mark.parametrize(
+        "type, path",
+        [
+            (AlertType.EMAIL, ""),
+            (AlertType.EMAIL, "not-an-email"),
+            (AlertType.EMAIL, "a@example.com, b@example.com"),
+            (AlertType.EMAIL, "+15551234567"),
+            (AlertType.SMS, "5551234567"),  # no country code
+            (AlertType.SMS, "+1555"),
+            (AlertType.SMS, "+1555123456789012"),
+            (AlertType.SMS, "+1555CALLNOW"),
+            (AlertType.SMS, "a@example.com"),
+            (AlertType.WEBHOOK, "hooks.example.com/x"),
+            (AlertType.WEBHOOK, "http://hooks.example.com/x"),
+            (AlertType.WEBHOOK, "ftp://hooks.example.com/x"),
+            (AlertType.WEBHOOK, "https://user:pw@hooks.example.com/x"),  # pragma: allowlist secret
+            (AlertType.WEBHOOK, "https://localhost/x"),
+            (AlertType.WEBHOOK, "https://localhost./x"),
+            (AlertType.WEBHOOK, "https://db_api/x"),
+            (AlertType.WEBHOOK, "https://metadata.google.internal/x"),
+            (AlertType.WEBHOOK, "https://127.0.0.1/x"),
+            (AlertType.WEBHOOK, "https://2130706433/x"),  # 127.0.0.1 as an integer
+            (AlertType.WEBHOOK, "https://192.168.0.74/x"),
+            (AlertType.WEBHOOK, "https://169.254.169.254/x"),
+            (AlertType.WEBHOOK, "https://[::1]/x"),
+            (AlertType.WEBHOOK, "https://[::ffff:127.0.0.1]/x"),
+        ],
+    )
+    def test_invalid(self, type: AlertType, path: str):
+        with pytest.raises(ValidationError):
+            AlertRegistrationSchema(type=type, path=path)
+
+
+### Alert API
+
+
+class TestAlertAPI:
+    @pytest.fixture
+    def client(self, tmp_path, monkeypatch) -> Iterator[TestClient]:
+        # db.main connects at import; the engine is lazy, and is replaced before any use.
+        monkeypatch.setenv("DB_BACKEND", "sqlite")
+        main = importlib.import_module("db.main")  # "from db import main" gets a function
+
+        database = SQLDB(f"sqlite:///{tmp_path / 'api.db'}")
+        sqlBase.metadata.create_all(database.engine)
+        monkeypatch.setattr(main, "database", database)
+        yield TestClient(main.app)
+        database.engine.dispose()
+
+    def test_register_and_read_back(self, client: TestClient):
+        user = client.post("/users", params={"name": "Ann", "company": "TestCo"}).json()["user"]
+        alert = {"type": AlertType.SMS.value, "path": "+1 555 123 4567"}
+        response = client.post(f"/users/{user['id']}/alerts", json=alert)
+        assert response.status_code == 200
+
+        stored = {"type": AlertType.SMS.value, "path": "+15551234567", "user_id": user["id"]}
+        assert response.json()["alert"] == stored
+        assert client.get(f"/users/{user['id']}").json()["registered_alerts"] == [stored]
+
+    def test_missing_user(self, client: TestClient):
+        response = client.post("/users/999/alerts", json={"type": 1, "path": "a@example.com"})
+        assert response.status_code == 404
+
+    @pytest.mark.parametrize(
+        "body", [{"type": 1, "path": "nope"}, {"type": 3, "path": "a@example.com"}, {"type": 1}]
+    )
+    def test_invalid_is_not_stored(self, client: TestClient, body: dict):
+        user = client.post("/users", params={"name": "Ann", "company": "TestCo"}).json()["user"]
+        assert client.post(f"/users/{user['id']}/alerts", json=body).status_code == 422
+        assert client.get(f"/users/{user['id']}").json()["registered_alerts"] == []
 
 
 ### Config / setup_db

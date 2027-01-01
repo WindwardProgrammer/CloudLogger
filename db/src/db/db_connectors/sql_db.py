@@ -10,7 +10,8 @@ from datetime import datetime
 
 import sqlalchemy as sa
 from db.db_connectors.base_db import BaseDB
-from db.models import EventSchema, SystemSchema, UserSchema
+from db.models import AlertType, AlertTypeSchema, EventSchema, SystemSchema, UserSchema
+from sqlalchemy import Enum as sqlEnum
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, relationship
 
@@ -29,6 +30,9 @@ class Engineer(sqlBase):
     company: Mapped[str | None]
 
     systems: Mapped[list[WorksOn]] = relationship(back_populates="user")
+    registered_alerts: Mapped[list[AlertInfo]] = relationship(
+        order_by="(AlertInfo.type, AlertInfo.path)"
+    )
 
 
 class System(sqlBase):
@@ -55,6 +59,16 @@ class WorksOn(sqlBase):
 
     user: Mapped[Engineer] = relationship(back_populates="systems")
     system: Mapped[System] = relationship(back_populates="engineers")
+
+
+class AlertInfo(sqlBase):
+    __tablename__ = "alertinfo"
+    # All three are the key: a user can have several alerts, but not the same one twice.
+    user_id: Mapped[int] = mapped_column(
+        sa.ForeignKey("Engineers.id"), primary_key=True
+    )
+    type: Mapped[AlertType] = mapped_column(sqlEnum(AlertType), primary_key=True)
+    path: Mapped[str] = mapped_column(primary_key=True)  # email, webhook URL or phone number
 
 
 class Outbox(sqlBase):
@@ -86,14 +100,25 @@ class SQLDB(BaseDB):
                 return None  # not found
 
     async def set_user(self, user: UserSchema) -> UserSchema:
-        """Create a new user. The DB assigns the id; any id on `user` is ignored.
+        """Create a new user. The DB assigns the id; any id on `user` is ignored,
+        and so are registered_alerts (add those with set_alert).
         Returns the stored user, including its new id."""
         with Session(self.engine) as session:
-            newUser = Engineer(**user.model_dump(exclude={"id"}))  # Frontend validates the model
+            newUser = Engineer(**user.model_dump(exclude={"id", "registered_alerts"}))  # Frontend validates the model
             session.add(newUser)
             session.commit()
             return UserSchema.model_validate(newUser)
             # raise NotImplementedError(f"{self.db_name}: Base Method set_user called!")
+
+    async def set_alert(self, alert: AlertTypeSchema) -> bool:
+        """Register an alert for a user. Registering the same one again changes nothing.
+        Returns False if the user does not exist."""
+        with Session(self.engine) as session:
+            if session.get(Engineer, alert.user_id) is None:
+                return False
+            session.merge(AlertInfo(**alert.model_dump()))  # AlertTypeSchema validated it
+            session.commit()
+            return True
 
     async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
         """All systems a user works on. None if the user does not exist."""
