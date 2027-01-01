@@ -46,7 +46,8 @@ class BaseDB:
     async def set_works_on(
         self, user_id: int, sys_id: str, notifications_enabled: bool = True
     ) -> bool:
-        """Link a user to a system. Returns False if either side does not exist."""
+        """Link a user to a system, or update notifications_enabled if already linked.
+        Returns False if either side does not exist."""
         raise NotImplementedError(f"{self.db_name}: Base Method set_works_on called!")
 
     async def get_user_systems(self, user: UserSchema) -> list[SystemSchema] | None:
@@ -56,6 +57,11 @@ class BaseDB:
     async def get_system_engineers(self, sys: SystemSchema) -> list[UserSchema] | None:
         """All users working on a system. None if the system does not exist."""
         raise NotImplementedError(f"{self.db_name}: Base Method get_system_engineers called!")
+
+    async def get_system_recipients(self, sys_id: str) -> list[AlertTypeSchema] | None:
+        """The registered alerts of every user who works on a system and has notifications
+        enabled for it. None if the system does not exist."""
+        raise NotImplementedError(f"{self.db_name}: Base Method get_system_recipients called!")
 
 
     ### Outbox table

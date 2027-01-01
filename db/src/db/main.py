@@ -74,14 +74,6 @@ async def register_alert(user_id: int, registration: AlertRegistrationSchema):
     return {"msg": "Success", "alert": alert}
 
 
-@app.get("/users/{user_id}/systems")
-async def get_user_works_on(user_id: int) -> list[SystemSchema]:
-    raise HTTPException(
-        status_code=404,
-        detail="Not yet implemented",
-    )
-
-
 ### Systems/*
 
 
@@ -113,6 +105,24 @@ async def create_new_system(sys_id: str, readable_name: str, company: str | None
             return {"msg": "Failure"}
     except ValidationError as e:
         raise HTTPException(status_code=404, detail=f"Invalid system. {e.errors()}; ")
+
+
+@app.get("/systems/{sys_id}/recipients")
+async def get_system_recipients(sys_id: str) -> list[AlertTypeSchema]:
+    """Where to send alerts about a system: the registered alerts of everyone who works on
+    it and has notifications enabled. Used by the notifier."""
+    recipients = await database.get_system_recipients(sys_id)
+    if recipients is None:
+        raise HTTPException(status_code=404, detail="System not found")
+    return recipients
+
+
+@app.put("/systems/{sys_id}/users/{user_id}")
+async def link_user_to_system(sys_id: str, user_id: int, notifications_enabled: bool = True):
+    """Record that a user works on a system. Call it again to turn notifications on or off."""
+    if not await database.set_works_on(user_id, sys_id, notifications_enabled):
+        raise HTTPException(status_code=404, detail="User or system not found")
+    return {"msg": "Success"}
 
 
 @app.get("/systems/{system_id}/users")

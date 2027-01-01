@@ -16,6 +16,7 @@ Interface under test (base_db):
     set_works_on(user_id, sys_id)   -> bool   (False if either side missing)
     get_user_systems(user)          -> list[SystemSchema] | None (None if no user)
     get_system_engineers(sys)       -> list[UserSchema] | None   (None if no system)
+    get_system_recipients(sys_id)   -> list[AlertTypeSchema] | None (None if no system)
 
     Outbox methods take a session from db.session() and never commit:
     add_new_outbox_event(session, event)            -> bool
@@ -108,6 +109,7 @@ class TestBaseDBUnimplemented:
             ("set_works_on", (1, "sys-001")),
             ("get_user_systems", (make_user(),)),
             ("get_system_engineers", (make_system(),)),
+            ("get_system_recipients", ("sys-001",)),
             ("add_new_outbox_event", (None, make_event())),
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_event())),
@@ -302,6 +304,46 @@ class TestBaseDB:
     @pytest.mark.asyncio
     async def test_get_system_engineers_missing_system(self, db: BaseDB):
         assert await db.get_system_engineers(make_system("does-not-exist")) is None
+
+    @pytest.mark.asyncio
+    async def test_works_on_again_updates_notifications(self, db: BaseDB):
+        _, user_id = await store_user(db)
+        await db.set_system(make_system())
+        await db.set_alert(make_alert(user_id))
+        for enabled, expected in [(True, [make_alert(user_id)]), (False, []), (True, [make_alert(user_id)])]:
+            assert await db.set_works_on(user_id, "sys-001", enabled) is True
+            assert await db.get_system_recipients("sys-001") == expected
+
+    # --- Recipients ---
+
+    @pytest.mark.asyncio
+    async def test_recipients_are_enabled_users_on_the_system(self, db: BaseDB):
+        for sys_id in ("sys-a", "sys-b"):
+            await db.set_system(make_system(sys_id))
+        ids = {}
+        for name in ("on-a", "also-a", "muted-a", "on-b", "no-alerts-a"):
+            _, ids[name] = await store_user(db, name)
+            if name != "no-alerts-a":
+                await db.set_alert(make_alert(ids[name], path=f"{name}@example.com"))
+        await db.set_alert(make_alert(ids["on-a"], AlertType.SMS, "+15551234567"))
+        for name in ("on-a", "also-a", "no-alerts-a"):
+            await db.set_works_on(ids[name], "sys-a")
+        await db.set_works_on(ids["muted-a"], "sys-a", notifications_enabled=False)
+        await db.set_works_on(ids["on-b"], "sys-b")
+
+        recipients = await db.get_system_recipients("sys-a")
+        assert recipients is not None
+        assert sorted((r.user_id, r.path) for r in recipients) == [
+            (ids["on-a"], "+15551234567"),
+            (ids["on-a"], "on-a@example.com"),
+            (ids["also-a"], "also-a@example.com"),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_recipients_empty_or_missing_system(self, db: BaseDB):
+        await db.set_system(make_system())
+        assert await db.get_system_recipients("sys-001") == []
+        assert await db.get_system_recipients("does-not-exist") is None
 
 
     # --- Outbox ---
@@ -509,6 +551,29 @@ class TestAlertAPI:
         user = client.post("/users", params={"name": "Ann", "company": "TestCo"}).json()["user"]
         assert client.post(f"/users/{user['id']}/alerts", json=body).status_code == 422
         assert client.get(f"/users/{user['id']}").json()["registered_alerts"] == []
+
+
+    def test_link_and_get_recipients(self, client: TestClient):
+        user = client.post("/users", params={"name": "Ann", "company": "TestCo"}).json()["user"]
+        client.post(f"/users/{user['id']}/alerts", json={"type": 1, "path": "a@example.com"})
+        client.post(
+            "/systems/sys-1", params={"readable_name": "S", "company": "TestCo", "location": "Lab"}
+        )
+        link = f"/systems/sys-1/users/{user['id']}"
+        assert client.get("/systems/sys-1/recipients").json() == []
+
+        assert client.put(link).status_code == 200
+        assert client.get("/systems/sys-1/recipients").json() == [
+            {"type": 1, "path": "a@example.com", "user_id": user["id"]}
+        ]
+        assert client.put(link, params={"notifications_enabled": False}).status_code == 200
+        assert client.get("/systems/sys-1/recipients").json() == []
+
+    def test_link_and_recipients_missing(self, client: TestClient):
+        assert client.put("/systems/nope/users/1").status_code == 404
+        response = client.get("/systems/nope/recipients")
+        # The notifier tells an unknown system from a wrong URL by this text.
+        assert (response.status_code, response.json()) == (404, {"detail": "System not found"})
 
 
 ### Config / setup_db

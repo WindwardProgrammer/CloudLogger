@@ -155,13 +155,14 @@ class SQLDB(BaseDB):
     async def set_works_on(
         self, user_id: int, sys_id: str, notifications_enabled: bool = True
     ) -> bool:
-        """Link a user to a system. Returns False if either side does not exist.""" 
+        """Link a user to a system, or update notifications_enabled if already linked.
+        Returns False if either side does not exist."""
         with Session(self.engine) as session:
             if session.get(Engineer, user_id) is None:
                 return False
             if session.get(System, sys_id) is None:
                 return False
-            session.add(
+            session.merge(
                 WorksOn(
                     user_id=user_id,
                     system_id=sys_id,
@@ -182,6 +183,20 @@ class SQLDB(BaseDB):
                 return engineers
             else:
                 return None  # not found
+
+    async def get_system_recipients(self, sys_id: str) -> list[AlertTypeSchema] | None:
+        """The registered alerts of every user who works on a system and has notifications
+        enabled for it. None if the system does not exist."""
+        with Session(self.engine) as session:
+            if session.get(System, sys_id) is None:
+                return None
+            query = (
+                sa.select(AlertInfo)
+                .join(WorksOn, WorksOn.user_id == AlertInfo.user_id)
+                .where(WorksOn.system_id == sys_id, WorksOn.notifications_enabled)
+                .order_by(AlertInfo.user_id, AlertInfo.type, AlertInfo.path)
+            )
+            return [AlertTypeSchema.model_validate(a) for a in session.scalars(query)]
 
     ### Outbox
     # These take a caller-owned Session and never commit: the caller decides the

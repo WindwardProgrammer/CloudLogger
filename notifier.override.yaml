@@ -5,5 +5,14 @@ services:
     networks:
       - app-network # reaches kafka-broker
     depends_on:
+      init_kafka:
+        condition: service_completed_successfully # the alert topics exist
       kafka-broker:
         condition: service_healthy
+
+  notifier-dispatcher:
+    networks:
+      - app-network # reaches db_api
+    depends_on:
+      db_api: # says who to alert for a system
+        condition: service_started
