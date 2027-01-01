@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from math import isfinite
 from typing import Annotated
 from uuid import UUID
+from enum import StrEnum
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -96,3 +97,21 @@ class SystemReading(BaseModel):
     """One validated systems.data message, ready to store."""
     system_id: Name
     message: SystemDataMessage
+
+
+# for sending alerts
+
+class severityEnum(StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+class SystemAlertSchema(BaseModel):
+    ## Payload of an alerts.system event: what happened, and to which system.
+    # Lengths are not limited here: an alert that is too long gets cut, not dropped.
+    system_id: str = Field(min_length=1)
+    severity: severityEnum
+    title: str = Field(min_length=1, description="One line; the email subject")
+    short: str | None = Field(default=None, description="SMS text; the title if missing")
+    body: str | None = Field(default=None, description="Full text for email and webhooks")
+

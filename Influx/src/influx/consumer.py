@@ -12,7 +12,8 @@ it to InfluxDB.
 
 
 Per message:
-- VALID: written to the Data bucket, then its offset is committed.
+- VALID: written to the Data bucket, then its offset is committed. If the system's fault
+  code changed, an alert is sent to alerts.system in between (see legacy_system_hook.py).
 - INVALID (bad JSON, a reading that isn't a number, a system that isn't in the user DB,
   refused by InfluxDB, ...): copied to the deadletters topic, then committed.
 - InfluxDB, user DB or kafka error: not committed; the consumer rewinds and retries the message.
@@ -35,6 +36,7 @@ from pydantic import ValidationError
 
 from influx.common import Settings, get_settings, setup_db
 from influx.db_connectors.base_db import BaseDB, ReadingRejectedError
+from influx.legacy_system_hook import legacy_system_check_fault
 from influx.models import SystemDataMessage, SystemReading
 from influx.system_registry import SystemRegistry
 
@@ -55,7 +57,7 @@ def consumer_conf(settings: Settings) -> dict:
 
 
 def producer_conf(settings: Settings) -> dict:
-    """For the dead letters."""
+    """For the dead letters and fault alerts."""
     return {
         "bootstrap.servers": settings.kafka_bootstrap_servers,
         "client.id": f"{settings.kafka_group_id}_deadletters",
@@ -139,8 +141,11 @@ async def process_message(
     producer: Producer,
     message: Message,
     settings: Settings,
+    fault_codes: dict[str, float],
 ) -> bool:
     """Store a VALID message, or send an INVALID one to deadletters.
+
+    fault_codes is the last fault code of each system; pass the same dict every time.
 
     Returns whether it was valid. Either way the message is safely stored somewhere, and
     its offset can be committed. Database, user DB and kafka errors propagate: retry the
@@ -151,6 +156,14 @@ async def process_message(
         if not await registry.exists(reading.system_id):
             raise InvalidMessageError(f"unknown system {reading.system_id!r}")
         await db.write_reading(reading)
+        # In a thread: it blocks while kafka confirms the alert.
+        await asyncio.to_thread(
+            legacy_system_check_fault,
+            producer,
+            reading,
+            fault_codes,
+            settings.deadletter_timeout_s,
+        )
     except (InvalidMessageError, ReadingRejectedError) as e:
         print(
             f"INVALID message, sending to {settings.deadletter_topic}: {message.topic()} "
@@ -176,6 +189,8 @@ async def main() -> None:
     registry = SystemRegistry(
         settings.user_db_url, settings.system_cache_ttl_s, settings.user_db_timeout_s
     )
+
+    fault_codes: dict[str, float] = {}
 
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -215,7 +230,9 @@ async def main() -> None:
 
                 else:
                     try:
-                        await process_message(db, registry, producer, message, settings)
+                        await process_message(
+                            db, registry, producer, message, settings, fault_codes
+                        )
                     except Exception as e:  # noqa: BLE001 # DB down etc.: retry this message.
                         print(
                             f"Processing failed, retrying in "

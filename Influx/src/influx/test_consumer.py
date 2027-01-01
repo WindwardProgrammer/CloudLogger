@@ -146,7 +146,7 @@ async def test_valid_is_written(monkeypatch):
     db, writes = make_db(monkeypatch)
     producer = FakeProducer()
     message = FakeMessage(make_value(data={"sensor_1": 100, "sensor_bad": None}))
-    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS) is True  # type: ignore[arg-type]
+    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS, {}) is True  # type: ignore[arg-type]
 
     [write] = writes
     assert (write["bucket"], write["org"]) == ("Data", "testOrg")
@@ -163,7 +163,7 @@ async def test_point_identity(monkeypatch):
     db, writes = make_db(monkeypatch)
     other = make_value(dedup_id="12345678-1234-4234-8234-123456789abd")
     for value in (make_value(), make_value(), other):
-        await process_message(db, FakeRegistry(), FakeProducer(), FakeMessage(value), SETTINGS)  # type: ignore[arg-type]
+        await process_message(db, FakeRegistry(), FakeProducer(), FakeMessage(value), SETTINGS, {})  # type: ignore[arg-type]
     first, again, different = (w["record"].to_line_protocol() for w in writes)
     assert first == again
     assert first.rsplit(" ", 1)[1] != different.rsplit(" ", 1)[1]
@@ -177,7 +177,7 @@ async def test_invalid_goes_to_deadletters(monkeypatch):
     db, writes = make_db(monkeypatch)
     producer = FakeProducer()
     message = FakeMessage(b"\xff garbage", key=b"sys-\xfe")
-    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS) is False  # type: ignore[arg-type]
+    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS, {}) is False  # type: ignore[arg-type]
 
     assert writes == []
     [letter] = producer.sent
@@ -197,7 +197,7 @@ async def test_refused_by_influx_goes_to_deadletters(monkeypatch, status):
     db, _ = make_db(monkeypatch, ApiException(status=status))
     producer = FakeProducer()
     message = FakeMessage(make_value())
-    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS) is False  # type: ignore[arg-type]
+    assert await process_message(db, FakeRegistry(), producer, message, SETTINGS, {}) is False  # type: ignore[arg-type]
     assert len(producer.sent) == 1
 
 
@@ -206,7 +206,7 @@ async def test_unknown_system_goes_to_deadletters(monkeypatch):
     db, writes = make_db(monkeypatch)
     producer = FakeProducer()
     message = FakeMessage(make_value())
-    assert await process_message(db, FakeRegistry(False), producer, message, SETTINGS) is False  # type: ignore[arg-type]
+    assert await process_message(db, FakeRegistry(False), producer, message, SETTINGS, {}) is False  # type: ignore[arg-type]
     assert writes == []
     assert producer.sent[0].headers["reason"] == b"unknown system 'sys-001'"
 
@@ -220,7 +220,7 @@ async def test_user_db_errors_propagate(monkeypatch):
     producer = FakeProducer()
     registry = FakeRegistry(error=OSError())
     with pytest.raises(OSError):
-        await process_message(db, registry, producer, FakeMessage(make_value()), SETTINGS)  # type: ignore[arg-type]
+        await process_message(db, registry, producer, FakeMessage(make_value()), SETTINGS, {})  # type: ignore[arg-type]
     assert (writes, producer.sent) == ([], [])
 
 
@@ -230,7 +230,7 @@ async def test_db_errors_propagate(monkeypatch, error):
     db, _ = make_db(monkeypatch, error)
     producer = FakeProducer()
     with pytest.raises(type(error)):
-        await process_message(db, FakeRegistry(), producer, FakeMessage(make_value()), SETTINGS)  # type: ignore[arg-type]
+        await process_message(db, FakeRegistry(), producer, FakeMessage(make_value()), SETTINGS, {})  # type: ignore[arg-type]
     assert producer.sent == []
 
 
@@ -245,7 +245,7 @@ async def test_db_errors_propagate(monkeypatch, error):
 async def test_undelivered_dead_letter_propagates(monkeypatch, producer, error):
     db, _ = make_db(monkeypatch)
     with pytest.raises(error):
-        await process_message(db, FakeRegistry(), producer, FakeMessage(b"garbage"), SETTINGS)
+        await process_message(db, FakeRegistry(), producer, FakeMessage(b"garbage"), SETTINGS, {})
 
 
 ### Config
