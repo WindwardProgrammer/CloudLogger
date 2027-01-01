@@ -45,3 +45,8 @@ class BaseDB:
         """Store one message's readings. Storing the same message again must be harmless.
         Raises ReadingRejectedError if it can never be stored."""
         raise NotImplementedError(f"{self.db_name}: Base Method write_reading called!")
+
+    async def previous_value(self, reading: SystemReading, sensor: str) -> float | None:
+        """The system's last stored value of `sensor` from before this reading, or None if
+        there is none. The reading itself doesn't count, even if it is already stored."""
+        raise NotImplementedError(f"{self.db_name}: Base Method previous_value called!")

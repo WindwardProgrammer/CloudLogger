@@ -43,6 +43,10 @@ class TestBaseDBUnimplemented:
             ("get_outbox_events", (None,)),
             ("update_outbox_event", (None, make_outbox_event())),
             ("write_reading", (SystemReading(system_id="sys-001", message=make_message()),)),
+            (
+                "previous_value",
+                (SystemReading(system_id="sys-001", message=make_message()), "Fault"),
+            ),
         ],
     )
     async def test_raises_not_implemented(self, method: str, args: tuple):

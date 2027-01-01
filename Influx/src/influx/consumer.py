@@ -156,13 +156,8 @@ async def process_message(
         if not await registry.exists(reading.system_id):
             raise InvalidMessageError(f"unknown system {reading.system_id!r}")
         await db.write_reading(reading)
-        # In a thread: it blocks while kafka confirms the alert.
-        await asyncio.to_thread(
-            legacy_system_check_fault,
-            producer,
-            reading,
-            fault_codes,
-            settings.deadletter_timeout_s,
+        await legacy_system_check_fault(
+            db, producer, reading, fault_codes, settings.deadletter_timeout_s
         )
     except (InvalidMessageError, ReadingRejectedError) as e:
         print(
