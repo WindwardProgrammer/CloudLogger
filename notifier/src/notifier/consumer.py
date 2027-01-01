@@ -11,7 +11,7 @@ Per message: store it in the inbox (one DB transaction), then commit its offset.
 - Invalid (bad JSON, no key, ...): logged and committed; it would never succeed.
 - DB error: not committed; the consumer rewinds to the message and retries it.
 A crash between the DB commit and the offset commit just means kafka redelivers the
-message, and the inbox's primary key (the producer's outbox id) drops the repeat.
+message, and the inbox's unique (source, source_id) drops the repeat.
 """
 
 import asyncio
@@ -29,7 +29,7 @@ from pydantic import ValidationError
 
 from notifier.common import Settings, get_settings, setup_db
 from notifier.db_connectors.base_db import BaseDB
-from notifier.models import InboxSchema
+from notifier.models import UNKNOWN_SOURCE, InboxSchema
 
 
 def consumer_conf(settings: Settings) -> dict:
@@ -54,14 +54,24 @@ def rewind_to(consumer: Consumer, message: Message) -> None:
     consumer.seek(TopicPartition(topic, partition, offset))
 
 
+def message_source(message: Message) -> str:
+    """The service that sent the message, from its "source" header.
+    Raises UnicodeDecodeError if the header isn't text."""
+    for name, value in message.headers() or []:
+        if name == "source" and value is not None:
+            return value.decode("utf-8") if isinstance(value, bytes) else value
+    return UNKNOWN_SOURCE
+
+
 async def process_message(db: BaseDB, message: Message) -> bool:
     """Store one kafka message in the inbox.
 
     The relay sends the outbox id as the message key, the event type as the topic,
-    and only the event payload (JSON) as the value; the id is NOT inside the payload.
+    only the event payload (JSON) as the value, and its own name in the "source" header;
+    the id is NOT inside the payload.
 
     Returns False for a message that can't be turned into an InboxSchema (missing key
-    or topic, non-JSON value, non-numeric key). Returns True once the event is in the
+    or topic, non-JSON value, non-numeric key, malformed source). Returns True once the event is in the
     inbox, including when an earlier delivery of it is already there.
     Database errors are not caught: they propagate to the caller.
     """
@@ -86,20 +96,29 @@ async def process_message(db: BaseDB, message: Message) -> bool:
     try:
         # The key is the outbox id as text ("42"); pydantic converts it to int.
         event = InboxSchema.model_validate(
-            {"id": key.decode("utf-8"), "event_type": topic, "payload": payload}
+            {
+                "source": message_source(message),
+                "source_id": key.decode("utf-8"),
+                "event_type": topic,
+                "payload": payload,
+            }
         )
     except (UnicodeDecodeError, ValidationError) as e:
         print(f"Failed to validate message on {topic} key={key!r}: {e}")
         return False
+
+    if event.source == UNKNOWN_SOURCE:
+        # Two services that both do this can lose events: equal ids look like repeats.
+        print(f"Message on {topic} key={key!r} has no source header")
 
     with db.session() as session:
         stored = await db.add_new_inbox_event(session, event)
         session.commit()
 
     if stored:
-        print(f"Stored event in inbox: {event.id} : {event.event_type}")
+        print(f"Stored event in inbox: {event.source} {event.source_id} : {event.event_type}")
     else:
-        print(f"Skipped redelivered event: {event.id} : {event.event_type}")
+        print(f"Skipped redelivered event: {event.source} {event.source_id} : {event.event_type}")
     return True
 
 
@@ -172,7 +191,7 @@ async def main() -> None:
 
                     # Commit only this message, and wait for kafka to confirm it. If the
                     # commit fails (e.g. a rebalance), the message is redelivered and the
-                    # inbox's primary key drops the repeat.
+                    # inbox's unique constraint drops the repeat.
                     try:
                         consumer.commit(message=message, asynchronous=False)
                     except KafkaException as e:

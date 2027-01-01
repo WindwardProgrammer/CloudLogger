@@ -9,7 +9,7 @@ backend (Postgres, Mongo, ...) only needs a new subclass + fixture.
 
 Interface under test (base_db). Every method takes a session from db.session() and
 never commits; the caller owns the transaction:
-    add_new_inbox_event(session, event)             -> bool  (False if id already stored)
+    add_new_inbox_event(session, event)             -> bool  (False if already stored)
     get_inbox_events(session, pending, limit)       -> list[InboxSchema]
     mark_inbox_processed(session, ids)              -> bool
     add_new_delivery(session, delivery)             -> bool  (False if already stored)
@@ -35,6 +35,7 @@ from notifier.db_connectors.base_db import BaseDB
 from notifier.db_connectors.sql_db import SQLDB, sqlBase
 from notifier.main import ALERT_TYPES, build_deliveries, dispatch_batch
 from notifier.models import (
+    UNKNOWN_SOURCE,
     EventSchema,
     InboxSchema,
     alertEnum,
@@ -48,9 +49,15 @@ from notifier.user_directory import UserDirectory
 PAYLOAD = {"user_ids": [1, 2], "body": "System down"}
 
 
-def make_inbox_event(id: int = 1, event_type: str = "alerts.email") -> InboxSchema:
+def make_inbox_event(
+    id: int = 1, event_type: str = "alerts.email", source: str = "db"
+) -> InboxSchema:
+    """`id` is the source's id. The DB assigns its own, which is the same number only
+    when events are stored as 1, 2, 3, ..."""
     return InboxSchema(
         id=id,
+        source=source,
+        source_id=id,
         created_ts=datetime(2026, 1, 3, 12, 0),
         event_type=event_type,
         payload=PAYLOAD,
@@ -73,9 +80,10 @@ ALERT_PAYLOAD = {"id": ["user-1", "user-2"], "body": "System down"}
 def make_alert(
     id: int = 1, event_type: str = EMAIL, payload: dict | None = None
 ) -> InboxSchema:
-    """An inbox event the dispatcher can turn into deliveries."""
+    """An inbox event the dispatcher can turn into deliveries. For `id`, see make_inbox_event."""
     return InboxSchema(
         id=id,
+        source_id=id,
         created_ts=datetime(2026, 1, 3, 12, 0),
         event_type=event_type,
         payload=ALERT_PAYLOAD if payload is None else payload,
@@ -121,7 +129,8 @@ def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
 
 class FakeMessage:
     """Stand-in for confluent_kafka.Message, shaped like what the db/ relay sends:
-    key = outbox id as text, topic = event type, value = JSON payload only."""
+    key = outbox id as text, topic = event type, value = JSON payload only,
+    "source" header = the sending service."""
 
     def __init__(
         self,
@@ -130,9 +139,14 @@ class FakeMessage:
         topic: str | None = "alerts.email",
         partition: int = 0,
         offset: int = 0,
+        headers: list[tuple[str, bytes | None]] | None = [("source", b"db")],  # noqa: B006
     ):
         self._key, self._value, self._topic = key, value, topic
         self._partition, self._offset = partition, offset
+        self._headers = headers
+
+    def headers(self) -> list[tuple[str, bytes | None]] | None:
+        return self._headers
 
     def key(self) -> bytes | None:
         return self._key
@@ -234,11 +248,19 @@ class TestBaseDB:
             assert await db.add_new_inbox_event(session, make_inbox_event(3)) is True
             session.commit()
         with db.session() as session:
-            assert [e.id for e in await db.get_inbox_events(session)] == [1, 2, 3]
+            assert [e.source_id for e in await db.get_inbox_events(session)] == [2, 1, 3]
+
+    @pytest.mark.asyncio
+    async def test_inbox_same_id_from_two_sources(self, db: BaseDB):
+        await store(db, make_inbox_event(42, source="db"), make_inbox_event(42, source="reports"))
+        with db.session() as session:
+            events = await db.get_inbox_events(session)
+        assert [(e.source, e.source_id) for e in events] == [("db", 42), ("reports", 42)]
+        assert events[0].id != events[1].id
 
     @pytest.mark.asyncio
     async def test_inbox_null_payload(self, db: BaseDB):
-        event = InboxSchema(id=1, event_type="users.userChanged", payload=None)
+        event = InboxSchema(source_id=1, event_type="users.userChanged", payload=None)
         with db.session() as session:
             assert await db.add_new_inbox_event(session, event) is True
             session.commit()
@@ -258,7 +280,7 @@ class TestBaseDB:
     async def test_inbox_limit_oldest_first(self, db: BaseDB):
         await store_inbox_events(db, 3, 1, 5, 2, 4)
         with db.session() as session:
-            assert [e.id for e in await db.get_inbox_events(session, limit=2)] == [1, 2]
+            assert [e.source_id for e in await db.get_inbox_events(session, limit=2)] == [3, 1]
 
     @pytest.mark.asyncio
     async def test_inbox_empty(self, db: BaseDB):
@@ -526,7 +548,8 @@ class TestBaseDB:
         assert await process_message(db, FakeMessage(key=b"42")) is True  # type: ignore[arg-type]
         with db.session() as session:
             [event] = await db.get_inbox_events(session)
-        assert event.id == 42  # from the message key, not the payload
+        assert event.source_id == 42  # from the message key, not the payload
+        assert event.source == "db"  # from the header
         assert event.event_type == "alerts.email"  # from the topic
         assert event.payload == PAYLOAD
         assert event.processed_ts is None
@@ -539,6 +562,17 @@ class TestBaseDB:
         assert await process_message(db, message) is True  # type: ignore[arg-type]
         with db.session() as session:
             assert len(await db.get_inbox_events(session, pending=False)) == 1
+
+    @pytest.mark.asyncio
+    async def test_consume_same_key_from_two_services(self, db: BaseDB):
+        for headers in ([("source", b"db")], [("trace", b"x"), ("source", b"reports")], None):
+            message = FakeMessage(key=b"7", headers=headers)
+            assert await process_message(db, message) is True  # type: ignore[arg-type]
+        with db.session() as session:
+            events = await db.get_inbox_events(session)
+        assert [(e.source, e.source_id) for e in events] == [
+            ("db", 7), ("reports", 7), (UNKNOWN_SOURCE, 7)
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("value", [b"null", None], ids=["json-null", "no-value"])
@@ -560,9 +594,14 @@ class TestBaseDB:
             FakeMessage(key=b"abc"),  # id must be numeric
             FakeMessage(key=b"\xff"),  # key not UTF-8
             FakeMessage(topic=None),
+            FakeMessage(key=b"9223372036854775808"),  # too big for the column
+            FakeMessage(headers=[("source", b"")]),
+            FakeMessage(headers=[("source", b"\xff")]),
+            FakeMessage(headers=[("source", b"a\x00b")]),
         ],
         ids=["bad-json", "json-list", "bad-utf8-value", "no-key", "non-numeric-key",
-             "bad-utf8-key", "no-topic"],
+             "bad-utf8-key", "no-topic", "huge-key", "empty-source", "bad-utf8-source",
+             "nul-source"],
     )
     async def test_consume_rejects_invalid(self, db: BaseDB, message: FakeMessage):
         assert await process_message(db, message) is False  # type: ignore[arg-type]
@@ -664,7 +703,7 @@ class TestBuildDeliveries:
         "event",
         [
             make_alert(event_type="users.userChanged"),
-            InboxSchema(id=1, event_type=EMAIL, payload=None),
+            InboxSchema(id=1, source_id=1, event_type=EMAIL, payload=None),
             make_alert(payload={"body": "no id"}),
             make_alert(payload={"id": []}),
             make_alert(payload={"id": "user-1"}),  # a string, not a list
@@ -712,7 +751,7 @@ class TestSchemas:
 
     def test_aware_is_converted_to_utc(self):
         event = InboxSchema(
-            id=1,
+            source_id=1,
             created_ts=datetime(2026, 1, 1, 7, 0, tzinfo=timezone(timedelta(hours=-5))),
             event_type="alerts.email",
             payload=None,
@@ -722,17 +761,17 @@ class TestSchemas:
 
     def test_inbox_created_ts_defaults_to_now(self):
         before = datetime.now(UTC)
-        event = InboxSchema(id=1, event_type="alerts.email", payload=None)
+        event = InboxSchema(source_id=1, event_type="alerts.email", payload=None)
         assert before <= event.created_ts <= datetime.now(UTC)
 
-    def test_inbox_id_is_required(self):
+    def test_inbox_source_id_is_required(self):
         with pytest.raises(ValidationError):
             InboxSchema(event_type="alerts.email", payload=None)  # type: ignore[call-arg]
 
-    def test_inbox_id_from_key_text(self):
+    def test_inbox_source_id_from_key_text(self):
         # The consumer passes the decoded kafka key ("42"); it must become an int.
-        event = InboxSchema.model_validate({"id": "42", "event_type": "t", "payload": None})
-        assert event.id == 42
+        event = InboxSchema.model_validate({"source_id": "42", "event_type": "t", "payload": None})
+        assert event.source_id == 42
 
 
 ### Config / setup_db

@@ -95,10 +95,21 @@ class EventSchema(BaseModel):
     event_type: str
     payload: dict | None # event information; can be empty for events that don't require payload.
 
+# Source of messages without a "source" header. They all share one set of ids.
+UNKNOWN_SOURCE = "unknown"
+
 class InboxSchema(BaseModel):
     ## Inbox schema; for storing events received from the broker. 
+    # source + source_id identify the event: each service counts its own ids, so two
+    # services can both send an id 42.
     model_config = ConfigDict(from_attributes=True, validate_assignment=True)
-    id: int 
+    id: int | None = Field(
+        default=None,
+        title="ID of the inbox row",
+        description="Assigned by the database on creation; None until stored.",
+    )
+    source: str = Field(default=UNKNOWN_SOURCE, pattern=r"^[A-Za-z0-9._-]{1,100}$")
+    source_id: int = Field(ge=-(2**63), lt=2**63)  # must fit the column, or storing it never succeeds
     created_ts: UTCDateTime = Field(default_factory=lambda: datetime.now(tz=UTC))
     processed_ts: UTCDateTime | None = None # None when not processed; timestamp once processed.
     event_type: str

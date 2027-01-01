@@ -80,7 +80,12 @@ Decisions made:
 
 listened-to channels:
 
-The message key is the producer's outbox id; the value is the JSON payload.
+Every message needs:
+- **Key:** the event's id in the service that sends it (its outbox id), as a number.
+- **`source` header:** that service's name, e.g. `db`. Letters, digits, `.`, `_` and `-`; up to 100. Don't change it later.
+- **Value:** the JSON payload.
+
+The source and id together identify an event, and repeats are dropped. Messages without the header are accepted as source `unknown`, but two services that both leave it out can lose alerts when their ids match.
 
 ## `alerts.system`: alert the people who work on a system
 The sender says what happened. The notifier asks the user DB who works on the system with notifications enabled, sends to every address they registered, and formats the text for each channel.
@@ -121,7 +126,7 @@ Topic names come from `alertEnum` in `models.py`. The sender supplies the addres
 |---|---|---|
 | `alerts.email` | email addresses | Microsoft Graph (stub: retries, then fails) |
 | `alerts.sms` | phone numbers | Twilio (stub: retries, then fails) |
-| `alerts.webhook` | https webhook URLs | Webhook: Discord gets `{"content": body}` (cut to 2000 chars), Teams Workflows gets an Adaptive Card, anything else (Slack, ...) gets `{"text": body}` |
+| `alerts.webhook` | https webhook URLs; internal addresses are refused when sending | Webhook: Discord gets `{"content": body}` (cut to 2000 chars), Teams Workflows gets an Adaptive Card, anything else (Slack, ...) gets `{"text": body}` |
 
 Example, `alerts.webhook`:
 ```

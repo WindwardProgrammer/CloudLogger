@@ -9,19 +9,87 @@ Webhook sender: POSTs the alert's payload["body"] as JSON to the delivery's URL
 - Anything else, including Slack: {"text": body}.
 
 Security: these URLs come from users, so this POSTs to hosts we don't choose. Only
-https is allowed and redirects are not followed. It does NOT block private/internal
-addresses (SSRF); do that before taking webhook URLs from untrusted users.
+https is allowed, redirects are not followed, and internal addresses are refused (SSRF).
+That last check is made on the address being connected to, not on the URL beforehand: a
+public name can resolve to an internal address, and can change between two lookups.
 """
 
 import json
+import socket
+import ssl
+from http.client import HTTPSConnection
+from ipaddress import IPv4Address, IPv6Address, IPv6Network, ip_address
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import (
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+    Request,
+    build_opener,
+)
 
 from notifier.models import alertEnum
 from notifier.senders.sender import SendResult, SendStatus
 
 DISCORD_MAX_CHARS = 2000
+
+_NAT64 = IPv6Network("64:ff9b::/96")
+_TLS = ssl.create_default_context()
+
+
+class InternalAddressError(Exception):
+    """The host resolves to an address that isn't on the public internet."""
+
+
+def is_public(address: str) -> bool:
+    """Whether an IP address is on the public internet (not private, loopback,
+    link-local/cloud metadata, docker, multicast, ...)."""
+    ip: IPv4Address | IPv6Address = ip_address(address)
+    if isinstance(ip, IPv6Address):
+        # These forms carry an IPv4 address, which is where the traffic ends up.
+        inner = ip.ipv4_mapped or ip.sixtofour
+        if ip in _NAT64:
+            inner = IPv4Address(int(ip) & 0xFFFFFFFF)
+        if inner is not None:
+            ip = inner
+        elif ip.is_site_local:  # old private range; is_global misses it
+            return False
+    return ip.is_global and not ip.is_multicast
+
+
+def connect_public(host: str, port: int, timeout: float | None) -> socket.socket:
+    """Open a TCP connection to the host, if every address it resolves to is public.
+    Raises InternalAddressError, without connecting, if any is not."""
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = list(dict.fromkeys(str(info[4][0]) for info in found))
+    if not all(is_public(a) for a in addresses):
+        raise InternalAddressError(host)
+
+    error: OSError = OSError(f"no address for {host}")
+    for address in addresses:
+        try:
+            # The checked address, not the name: that would be looked up again.
+            return socket.create_connection((address, port), timeout)
+        except OSError as e:
+            error = e
+    raise error
+
+
+class _PublicHTTPSConnection(HTTPSConnection):
+    def connect(self) -> None:
+        sock = connect_public(self.host, self.port, self.timeout)
+        try:
+            # The certificate is still checked against the name.
+            self.sock = _TLS.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PublicHTTPSHandler(HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicHTTPSConnection, req)
 
 
 class _NoRedirects(HTTPRedirectHandler):
@@ -81,15 +149,20 @@ def _parse_retry_after(value: str | None) -> float | None:
 class WebhookSender:
     alert_type = alertEnum.ALERT_WEBHOOK
 
-    def __init__(self, timeout_s: float = 10.0, allow_http: bool = False):
-        # allow_http is for tests against a local server; deployments use https only.
+    def __init__(self, timeout_s: float = 10.0, allow_local: bool = False):
+        # allow_local is for tests against a local server: it allows http and internal
+        # addresses. Never set it in a deployment.
         self.timeout_s = timeout_s
-        self.allow_http = allow_http
-        self._opener = build_opener(_NoRedirects)
+        self.allow_local = allow_local
+        if allow_local:
+            self._opener = build_opener(_NoRedirects)
+        else:
+            # No proxy: it would do the lookup itself, where it can't be checked.
+            self._opener = build_opener(_NoRedirects, ProxyHandler({}), _PublicHTTPSHandler)
 
     def send(self, address: str, payload: dict) -> SendResult:
         url = urlsplit(address)
-        allowed = ("https", "http") if self.allow_http else ("https",)
+        allowed = ("https", "http") if self.allow_local else ("https",)
         if url.scheme not in allowed or not url.hostname:
             return SendResult(SendStatus.PERMANENT, f"not an allowed webhook URL: {url.scheme}://")
 
@@ -106,6 +179,8 @@ class WebhookSender:
         try:
             with self._opener.open(request, timeout=self.timeout_s) as response:
                 return classify_status(response.status)
+        except InternalAddressError:
+            return SendResult(SendStatus.PERMANENT, "webhook host is an internal address")
         except HTTPError as e:  # non-2xx responses (and refused redirects)
             return classify_status(e.code, e.headers.get("Retry-After"))
         except (URLError, TimeoutError, OSError) as e:  # DNS, refused, timeout, TLS

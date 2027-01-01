@@ -19,7 +19,9 @@ class BaseDB:
     # Events recieved from Kafka messages.
 
     async def add_new_inbox_event(self, session: Any, event: InboxSchema) -> bool:
-        """Add an event to the inbox table. Returns True if the event was added."""
+        """Add an event to the inbox table; the database assigns its id. Caller commits.
+        Returns False, adding nothing, if an event with the same source and source_id is
+        already stored."""
         raise NotImplementedError(f"{self.db_name}: Base Method add_new_inbox_event called!")
 
     async def get_inbox_events(

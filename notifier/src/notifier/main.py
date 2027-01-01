@@ -50,6 +50,7 @@ ALERT_TYPES: list[str] = [a.value for a in alertEnum]
 
 def new_delivery(event: InboxSchema, channel: alertEnum, address: str) -> deliverySchema:
     """A delivery that is due immediately."""
+    assert event.id is not None, "inbox events come from the database"
     now = datetime.now(tz=UTC)
     return deliverySchema(
         alert_type=channel,

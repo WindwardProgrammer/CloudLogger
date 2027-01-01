@@ -411,6 +411,7 @@ class TestBaseDB:
         producer = FakeProducer(fail_keys={"2"})
         assert await relay_batch(db, producer, 100, 1.0) == 2  # type: ignore[arg-type]
         assert [m["key"] for m in producer.sent] == ["1", "2", "3"]
+        assert all(m["headers"] == {"source": "db"} for m in producer.sent)
 
         with db.session() as session:
             pending = await db.get_outbox_events(session, pending=True)
@@ -437,8 +438,8 @@ class FakeProducer:
         self.sent: list[dict] = []
         self._queued: list[tuple[str, object]] = []
 
-    def produce(self, topic: str, key: str, value: str, on_delivery) -> None:
-        self.sent.append({"topic": topic, "key": key, "value": value})
+    def produce(self, topic: str, key: str, value: str, headers: dict, on_delivery) -> None:
+        self.sent.append({"topic": topic, "key": key, "value": value, "headers": headers})
         self._queued.append((key, on_delivery))
 
     def flush(self, timeout: float | None = None) -> int:

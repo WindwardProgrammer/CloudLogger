@@ -8,7 +8,8 @@ Run as its own process/container:  python -m db.kafka_relay
 
 Each batch runs inside one DB session. Events kafka rejects (or doesn't confirm
 before the flush timeout) stay unpublished and are retried next poll, so delivery is
-at-least-once: consumers should dedupe on the message key (the outbox id).
+at-least-once: consumers should dedupe on the "source" header plus the message key (the
+outbox id). The key alone is not enough: every service counts its ids from 1.
 """
 
 import asyncio
@@ -21,6 +22,10 @@ from confluent_kafka import KafkaError, Message, Producer
 from db.common import Settings, get_settings, setup_db
 from db.db_connectors.base_db import BaseDB
 from db.models import EventSchema
+
+
+# Names this service to consumers. Changing it makes old events look new to them.
+SOURCE = "db"
 
 
 def producer_conf(settings: Settings) -> dict:
@@ -57,6 +62,7 @@ async def relay_batch(
                 topic=event.event_type,
                 key=str(event.id),
                 value=json.dumps(event.payload, default=str),
+                headers={"source": SOURCE},
                 # bind event.id now; a bare lambda would capture the loop variable.
                 on_delivery=lambda err, msg, event_id=event.id: on_delivery(
                     err, msg, event_id

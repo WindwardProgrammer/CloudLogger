@@ -70,12 +70,12 @@ def db(tmp_path) -> Iterator[SQLDB]:
 
 
 def system_alert(id: int = 1, **changes) -> InboxSchema:
-    return InboxSchema(id=id, event_type=SYSTEM_ALERT, payload=ALERT | changes)
+    return InboxSchema(id=id, source_id=id, event_type=SYSTEM_ALERT, payload=ALERT | changes)
 
 
 def email_alert(id: int) -> InboxSchema:
     return InboxSchema(
-        id=id, event_type=EMAIL.value, payload={"id": ["direct@example.com"], "body": "Hi"}
+        id=id, source_id=id, event_type=EMAIL.value, payload={"id": ["direct@example.com"], "body": "Hi"}
     )
 
 
@@ -165,9 +165,9 @@ class TestUserDirectory:
 class TestDispatch:
     @pytest.mark.asyncio
     async def test_one_delivery_per_address(self, db: SQLDB):
-        await store(db, system_alert(7))
+        await store(db, system_alert(1))
         assert await dispatch_batch(db, SETTINGS, FakeUserDB().directory()) == 1
-        assert await stored(db) == ([(7, *r) for r in RECIPIENTS], [])
+        assert await stored(db) == ([(1, *r) for r in RECIPIENTS], [])
 
     @pytest.mark.asyncio
     async def test_shared_address_is_alerted_once(self, db: SQLDB):
@@ -223,7 +223,7 @@ class TestDispatch:
     )
     async def test_invalid_alerts(self, payload: dict | None):
         api = FakeUserDB()
-        event = InboxSchema(id=1, event_type=SYSTEM_ALERT, payload=payload)
+        event = InboxSchema(id=1, source_id=1, event_type=SYSTEM_ALERT, payload=payload)
         assert await build_system_deliveries(event, api.directory()) is None
         assert api.requests == []
 

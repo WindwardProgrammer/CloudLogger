@@ -6,6 +6,7 @@ retry/backoff rules, and the webhook driver against a local HTTP server.
 """
 
 import json
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -27,7 +28,12 @@ from notifier.senders.sender import (
     retry_delay,
 )
 from notifier.senders.twilio import TwilioSender
-from notifier.senders.webhook import WebhookSender, classify_status, format_body
+from notifier.senders.webhook import (
+    WebhookSender,
+    classify_status,
+    format_body,
+    is_public,
+)
 
 SETTINGS = Settings(
     db_backend="sqlite",
@@ -76,7 +82,7 @@ async def make_deliveries(db: SQLDB, *user_ids: str, alert_type: alertEnum = WEB
         await db.add_new_inbox_event(
             session,
             InboxSchema(
-                id=1, event_type=alert_type.value, payload={"id": list(user_ids), "body": "Down"}
+                source_id=1, event_type=alert_type.value, payload={"id": list(user_ids), "body": "Down"}
             ),
         )
         session.commit()
@@ -256,8 +262,55 @@ def url(srv: ThreadingHTTPServer, path: str = "/hook") -> str:
     return f"http://127.0.0.1:{srv.server_address[1]}{path}"
 
 
+def fake_network(monkeypatch, addresses: list[str]) -> list[tuple[str, int]]:
+    """Every name resolves to these addresses, and connections are refused.
+    Returns the list that connection attempts are recorded in."""
+    connected: list[tuple[str, int]] = []
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (a, port)) for a in addresses]
+
+    def create_connection(address, *args, **kwargs):
+        connected.append(address)
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    return connected
+
+
+@pytest.mark.parametrize(
+    "address, public",
+    [
+        ("8.8.8.8", True),
+        ("2606:4700::1", True),
+        ("64:ff9b::808:808", True),  # NAT64 for 8.8.8.8
+        ("0.0.0.0", False),
+        ("10.1.2.3", False),
+        ("100.64.0.1", False),  # carrier NAT
+        ("127.0.0.1", False),
+        ("169.254.169.254", False),
+        ("172.17.0.1", False),
+        ("192.168.0.74", False),
+        ("224.0.0.1", False),
+        ("255.255.255.255", False),
+        ("::", False),
+        ("::1", False),
+        ("fe80::1%3", False),
+        ("fd00::1", False),
+        ("fec0::1", False),
+        ("ff02::1", False),
+        ("::ffff:10.0.0.1", False),
+        ("64:ff9b::a00:1", False),  # NAT64 for 10.0.0.1
+        ("2002:a00:1::", False),  # 6to4 for 10.0.0.1
+    ],
+)
+def test_is_public(address: str, public: bool):
+    assert is_public(address) is public
+
+
 class TestWebhookSender:
-    sender = WebhookSender(timeout_s=0.5, allow_http=True)
+    sender = WebhookSender(timeout_s=0.5, allow_local=True)
 
     def test_sent(self, server):
         result = self.sender.send(url(server), {"body": "System down", "id": ["x"]})
@@ -298,6 +351,35 @@ class TestWebhookSender:
     def test_only_https_by_default(self, address):
         result = WebhookSender().send(address, {"body": "hi"})
         assert result.status is SendStatus.PERMANENT
+
+    @pytest.mark.parametrize(
+        "addresses",
+        [
+            ["127.0.0.1"],
+            ["172.18.0.5"],  # a docker network
+            ["169.254.169.254"],  # cloud metadata
+            ["8.8.8.8", "10.0.0.1"],  # one internal address is enough
+            ["::1"],
+        ],
+    )
+    def test_name_resolving_to_internal_is_refused(self, monkeypatch, addresses):
+        connected = fake_network(monkeypatch, addresses)
+        result = WebhookSender().send("https://hooks.example.com/x", {"body": "hi"})
+        assert result.status is SendStatus.PERMANENT and "internal" in result.detail
+        assert connected == []
+
+    def test_connects_to_the_address_that_was_checked(self, monkeypatch):
+        monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")  # must be ignored
+        connected = fake_network(monkeypatch, ["2606:4700::1", "8.8.8.8"])
+        result = WebhookSender().send("https://hooks.example.com:8443/x", {"body": "hi"})
+        assert result.status is SendStatus.RETRY  # the fake network refuses connections
+        assert connected == [("2606:4700::1", 8443), ("8.8.8.8", 8443)]
+
+    def test_real_local_server_is_refused(self, server):
+        port = server.server_address[1]
+        result = WebhookSender().send(f"https://localhost:{port}/hook", {"body": "hi"})
+        assert result.status is SendStatus.PERMANENT
+        assert server.requests == []
 
     @pytest.mark.parametrize("payload", [{}, {"body": ""}, {"body": 5}])
     def test_payload_needs_body_text(self, server, payload):

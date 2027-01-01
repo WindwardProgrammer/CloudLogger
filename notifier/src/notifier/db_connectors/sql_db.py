@@ -39,7 +39,13 @@ class Outbox(sqlBase):
 
 class Inbox(sqlBase):
     __tablename__ = "Inbox"
-    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=False) #id unique from producer.
+    __table_args__ = (
+        # A redelivered event must not be stored (and alerted) twice.
+        sa.UniqueConstraint("source", "source_id", name="uq_inbox_source_source_id"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)  # assigned by the DB, in order of arrival
+    source: Mapped[str]  # the service that sent the event
+    source_id: Mapped[int] = mapped_column(sa.BigInteger)  # its id there (the producer's outbox id)
     created_ts: Mapped[datetime]
     processed_ts: Mapped[datetime | None]  # None when not processed; timestamp once processed.
     event_type: Mapped[str]
@@ -85,13 +91,14 @@ class SQLDB(BaseDB):
     ### Inbox
     
     async def add_new_inbox_event(self, session: Session, event: InboxSchema) -> bool:
-        """Add an event to the inbox table. Caller commits.
-        Returns False, adding nothing, if an event with this id is already stored.
+        """Add an event to the inbox table. Caller commits. The DB assigns the id; any id
+        on `event` is ignored.
+        Returns False, adding nothing, if this source's event is already stored.
         """
         stmt = (
             _insert_for(session)(Inbox)
-            .values(**event.model_dump())
-            .on_conflict_do_nothing(index_elements=["id"])
+            .values(**event.model_dump(exclude={"id"}))
+            .on_conflict_do_nothing(index_elements=["source", "source_id"])
             .returning(Inbox.id)
         )
 
