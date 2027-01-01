@@ -177,7 +177,7 @@ jobs:
             - name: compose up (runs migrations)
               run: docker compose -f docker-compose.yaml  up -d --build --wait influx-consumer
             - name: tests
-              run: docker exec -t influx-consumer uv run pytest
+              run: docker exec -t influx_consumer uv run pytest
             - if: failure()
               run: docker compose logs 
             - if: always()

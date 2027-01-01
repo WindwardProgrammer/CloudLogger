@@ -82,7 +82,8 @@ services:
         condition: service_healthy
     networks:
       - influx-net
-    entrypoint: ["/bin/sh", "-c"]
+    # Run through bash, so the script doesn't need to be marked executable on the host.
+    entrypoint: ["/bin/bash"]
     command: ["/docker-entrypoint-initdb.d/init-influxdb-buckets.sh"]
     secrets:
       - influxdb2-admin-token

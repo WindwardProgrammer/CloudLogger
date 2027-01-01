@@ -3,3 +3,6 @@
 
 # Hooks run under sh; keep LF endings
 .githooks/* text eol=lf
+
+# Shell scripts run in Linux containers, where CRLF breaks them
+*.sh text eol=lf
