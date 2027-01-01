@@ -46,6 +46,11 @@ class Settings(BaseSettings):
     dispatch_poll_interval_s: float = 1.0  # wait when the inbox has no pending alerts
     dispatch_retry_backoff_s: float = 5.0  # wait after a failed batch before retrying it
 
+    ### User DB API (who to alert for a system)
+    user_db_url: str = "http://db_api:80"
+    user_db_timeout_s: float = 5.0
+    recipient_cache_ttl_s: float = 60.0  # changed recipients take up to this long to apply
+
     ### Senders (deliveries -> providers), run on a thread pool inside the dispatcher
     sender_workers: int = 4  # threads; keep below the DB pool size (5 + 10 overflow)
     sender_claim_interval_s: float = 1.0  # wait when nothing is due or all workers are busy

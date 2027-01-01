@@ -26,6 +26,7 @@ from typing import Protocol
 from notifier.common import Settings
 from notifier.db_connectors.base_db import BaseDB
 from notifier.models import ClaimedDelivery, alertEnum, statusEnum
+from notifier.render import render_payload
 
 
 class SendStatus(Enum):
@@ -48,7 +49,7 @@ class Sender(Protocol):
 
     def send(self, address: str, payload: dict) -> SendResult:
         """Send one alert. `address` is the delivery's user_id (phone number, email
-        address, webhook URL); `payload` is the inbox event's payload.
+        address, webhook URL); `payload` has the text in "body", and may have a "subject".
         Should return a SendResult rather than raise; an exception counts as RETRY."""
         ...
 
@@ -102,7 +103,8 @@ async def deliver_one(
         result = SendResult(SendStatus.PERMANENT, f"inbox event {delivery.inbox_id} has no payload")
     else:
         try:
-            result = sender.send(delivery.user_id, claimed.payload)
+            payload = render_payload(claimed.event_type, delivery.alert_type, claimed.payload)
+            result = sender.send(delivery.user_id, payload)
         except Exception as e:  # noqa: BLE001 # a driver bug must not lose the delivery
             result = SendResult(SendStatus.RETRY, f"sender raised {e!r}")
 

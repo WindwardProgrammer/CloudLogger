@@ -41,6 +41,7 @@ from notifier.models import (
     deliverySchema,
     statusEnum,
 )
+from notifier.user_directory import UserDirectory
 
 ### Sample data
 
@@ -104,6 +105,8 @@ def make_delivery(
 
 
 DISPATCH_SETTINGS = Settings(db_backend="sqlite", dispatch_batch_size=100)
+# For alerts that list their own recipients. System alerts: see test_system_alerts.py.
+NO_LOOKUPS: UserDirectory = None  # type: ignore[assignment]
 
 
 def make_event(id: int = 1, event_type: str = "alerts") -> EventSchema:
@@ -572,7 +575,7 @@ class TestBaseDB:
     @pytest.mark.asyncio
     async def test_dispatch_creates_deliveries_and_marks_processed(self, db: BaseDB):
         await store(db, make_alert(1, EMAIL), make_alert(2, SMS, {"id": ["user-3"]}))
-        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 2
+        assert await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS) == 2
         with db.session() as session:
             deliveries = await db.get_deliveries(session)
             pending = await db.get_inbox_events(session)
@@ -585,19 +588,19 @@ class TestBaseDB:
 
     @pytest.mark.asyncio
     async def test_dispatch_nothing_pending(self, db: BaseDB):
-        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 0
+        assert await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS) == 0
 
     @pytest.mark.asyncio
     async def test_dispatch_leaves_non_alert_events_pending(self, db: BaseDB):
         await store(db, make_alert(1, "users.userChanged"), make_alert(2, EMAIL))
-        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 1
+        assert await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS) == 1
         with db.session() as session:
             assert [e.id for e in await db.get_inbox_events(session)] == [1]
 
     @pytest.mark.asyncio
     async def test_dispatch_marks_invalid_alert_processed(self, db: BaseDB):
         await store(db, make_alert(1, EMAIL, {"body": "no recipients"}), make_alert(2, EMAIL))
-        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 2
+        assert await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS) == 2
         with db.session() as session:
             assert await db.get_inbox_events(session) == []
             assert {d.inbox_id for d in await db.get_deliveries(session)} == {2}
@@ -605,7 +608,7 @@ class TestBaseDB:
     @pytest.mark.asyncio
     async def test_dispatch_duplicate_recipients_deliver_once(self, db: BaseDB):
         await store(db, make_alert(1, EMAIL, {"id": ["user-1", "user-1"]}))
-        await dispatch_batch(db, DISPATCH_SETTINGS)
+        await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS)
         with db.session() as session:
             assert len(await db.get_deliveries(session)) == 1
 
@@ -613,9 +616,9 @@ class TestBaseDB:
     async def test_dispatch_respects_batch_size(self, db: BaseDB):
         await store(db, make_alert(1), make_alert(2), make_alert(3))
         settings = Settings(db_backend="sqlite", dispatch_batch_size=2)
-        assert await dispatch_batch(db, settings) == 2
-        assert await dispatch_batch(db, settings) == 1
-        assert await dispatch_batch(db, settings) == 0
+        assert await dispatch_batch(db, settings, NO_LOOKUPS) == 2
+        assert await dispatch_batch(db, settings, NO_LOOKUPS) == 1
+        assert await dispatch_batch(db, settings, NO_LOOKUPS) == 0
 
     @pytest.mark.asyncio
     async def test_dispatch_failure_commits_nothing(self, db: BaseDB, monkeypatch):
@@ -631,13 +634,13 @@ class TestBaseDB:
 
         monkeypatch.setattr(db, "add_new_delivery", fail_second)
         with pytest.raises(RuntimeError):
-            await dispatch_batch(db, DISPATCH_SETTINGS)
+            await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS)
         monkeypatch.undo()
         with db.session() as session:
             assert await db.get_deliveries(session) == []  # first delivery rolled back
             assert [e.id for e in await db.get_inbox_events(session)] == [1]  # still pending
         # The retry picks the event up again and completes it.
-        assert await dispatch_batch(db, DISPATCH_SETTINGS) == 1
+        assert await dispatch_batch(db, DISPATCH_SETTINGS, NO_LOOKUPS) == 1
 
 
 ### Dispatcher helpers (no DB)

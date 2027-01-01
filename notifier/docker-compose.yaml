@@ -21,8 +21,9 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
-  # Turns alert events in the inbox into deliveries. Talks only to Postgres, so it
-  # needs no kafka network.
+  # Turns alert events in the inbox into deliveries, and sends them. Reaches the user
+  # DB's API through notifier.override.yaml in the repo root; without it, alerts.system
+  # events stay pending.
   notifier-dispatcher:
     build:
       context: .

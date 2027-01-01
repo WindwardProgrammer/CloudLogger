@@ -33,6 +33,24 @@ class alertEnum(StrEnum):
     ALERT_EMAIL = "alerts.email"
     ALERT_WEBHOOK = "alerts.webhook"
 
+# Topic for alerts about a system. Not a channel: the dispatcher looks up who to alert and
+# on which channels.
+SYSTEM_ALERT = "alerts.system"
+
+class severityEnum(StrEnum):
+    INFO = "info"
+    WARNING = "warning"
+    CRITICAL = "critical"
+
+class SystemAlertSchema(BaseModel):
+    ## Payload of an alerts.system event: what happened, and to which system.
+    # Lengths are not limited here: an alert that is too long gets cut, not dropped.
+    system_id: str = Field(min_length=1)
+    severity: severityEnum
+    title: str = Field(min_length=1, description="One line; the email subject")
+    short: str | None = Field(default=None, description="SMS text; the title if missing")
+    body: str | None = Field(default=None, description="Full text for email and webhooks")
+
 class statusEnum(StrEnum):
     # Delivery lifecycle:
     #   PENDING -> SENDING -> SENT
@@ -65,6 +83,7 @@ class ClaimedDelivery(BaseModel):
     ## A delivery claimed for sending, with what the sender needs to send it.
     delivery: deliverySchema
     payload: dict | None  # the inbox event's payload (alert body etc.); None if missing
+    event_type: str | None  # the inbox event's type; None if the event is missing
 
 
 class EventSchema(BaseModel):

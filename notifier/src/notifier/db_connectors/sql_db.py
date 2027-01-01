@@ -170,7 +170,7 @@ class SQLDB(BaseDB):
         # also lock the joined inbox rows, which the dispatcher reads with SKIP LOCKED.
         # Note: SQLite ignores FOR UPDATE / SKIP LOCKED; only one claimer per SQLite DB.
         rows = (
-            session.query(Delivery, Inbox.payload)
+            session.query(Delivery, Inbox.payload, Inbox.event_type)
             .outerjoin(Inbox, Delivery.inbox_id == Inbox.id)
             .filter(due)
             .order_by(Delivery.next_attempt_ts, Delivery.id)
@@ -179,14 +179,18 @@ class SQLDB(BaseDB):
             .all()
         )
         lease_until = now + timedelta(seconds=lease_s)
-        for delivery, _ in rows:
+        for delivery, _, _ in rows:
             delivery.status = statusEnum.SENDING.value
             delivery.lease_until = lease_until
             delivery.attempts += 1
         session.flush()
         return [
-            ClaimedDelivery(delivery=deliverySchema.model_validate(delivery), payload=payload)
-            for delivery, payload in rows
+            ClaimedDelivery(
+                delivery=deliverySchema.model_validate(delivery),
+                payload=payload,
+                event_type=event_type,
+            )
+            for delivery, payload, event_type in rows
         ]
 
     async def record_delivery_result(

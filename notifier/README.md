@@ -1,6 +1,6 @@
 # Notifier Service
 
-Handles Notification based events (Email, Texts, etc.) . Append a new alert to send out to the topic (alerts.email) to pass the email on. 
+Handles Notification based events (Email, Texts, etc.) . Publish to `alerts.system` to alert everyone who works on a system; see [Kafka Topics](#kafka-topics). 
 
 Stack: Postgres DB with a kafka consumer. A dispatcher loop parses new messages into their delivery channels, and a pool of sender threads (4 by default, `SENDER_WORKERS`) makes the alert calls in parallel.
 
@@ -80,7 +80,36 @@ Decisions made:
 
 listened-to channels:
 
-Topic names come from `alertEnum` in `models.py`. The message key is the producer's outbox id; the value is the JSON payload. Every alert payload has the same shape:
+The message key is the producer's outbox id; the value is the JSON payload.
+
+## `alerts.system`: alert the people who work on a system
+The sender says what happened. The notifier asks the user DB who works on the system with notifications enabled, sends to every address they registered, and formats the text for each channel.
+```
+{
+    "system_id": "sys-1",
+    "severity":  "critical",                  # info, warning or critical
+    "title":     "Pump 2 over temperature",   # one line
+    "short":     "Pump 2 at 95C",             # optional; SMS text
+    "body":      "Longer text..."             # optional; email and webhook text
+}
+```
+
+| Channel | Gets |
+|---|---|
+| Email | subject `[CRITICAL] title`; text `body`, else `short`, else `title` |
+| SMS | `[CRITICAL] short`, else the title; cut to 160 characters |
+| Webhook | `[CRITICAL] title`, then `body` (else `short`) on the next line |
+
+To receive alerts, a user needs (in the user DB's API):
+1. An address: `POST /users/{user_id}/alerts`
+2. A link to the system: `PUT /systems/{system_id}/users/{user_id}`. Add `?notifications_enabled=false` to mute it.
+
+- Recipients are remembered for a minute (`RECIPIENT_CACHE_TTL_S`), so changes can take that long to apply.
+- If the user DB can't be reached, the alert stays pending and is retried.
+- An invalid alert, or one for a system that isn't registered, is logged and dropped.
+
+## Channel topics: alert specific addresses
+Topic names come from `alertEnum` in `models.py`. The sender supplies the addresses and the finished text:
 ```
 {
     "id":   list[str],   # recipients; always a list, even for one

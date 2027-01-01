@@ -80,7 +80,8 @@ async def make_deliveries(db: SQLDB, *user_ids: str, alert_type: alertEnum = WEB
             ),
         )
         session.commit()
-    assert await dispatch_batch(db, SETTINGS) == 1
+    # No directory: these alerts list their own recipients.
+    assert await dispatch_batch(db, SETTINGS, directory=None) == 1  # type: ignore[arg-type]
 
 
 async def run_pool(db: SQLDB, senders: dict, settings: Settings = SETTINGS) -> int:
