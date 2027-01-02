@@ -16,3 +16,7 @@ services:
         condition: service_healthy
   mqtt-mosquitto:
     ports: !reset []
+    volumes:
+      - ../secrets/certs/server.crt:/certs/server.crt:ro
+      - ../secrets/certs/server.key:/certs/server.key:ro
+      - ../secrets/certs/device-ca.crt:/certs/device-ca.crt:ro

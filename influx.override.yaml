@@ -17,4 +17,4 @@ services:
   grafana:
     ports: !reset []
     environment:
-      GF_SERVER_ROOT_URL: http://grafana.foreman.localhost/
+      GF_SERVER_ROOT_URL: https://grafana.foreman.localhost/
