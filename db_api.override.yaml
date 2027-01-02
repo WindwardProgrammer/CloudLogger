@@ -8,7 +8,8 @@ services:
     command: ["fastapi", "run",
       "src/db/main.py", "--port", "80",
       "--forwarded-allow-ips", "*",
-      "--root-path", "/userDB"]
+      # "--root-path", "/userDB"
+      ]
   
   kafka-relay:
     networks:

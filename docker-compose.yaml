@@ -17,12 +17,16 @@ services:
   nginx:
     image: nginx:alpine
     ports:
-    - 8042:8042
+    - 80:80
+    - 1883:1883
     volumes:
-      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+        
     restart: unless-stopped
     networks:
       - app-network
+      - influx-net
+      - mqtt_mosquitto_network
     depends_on:
       db_api:
         condition: service_started
@@ -32,7 +36,7 @@ services:
     hostname: broker
     container_name: kafkabroker
     ports:
-      - 9092:9092
+      - 127.0.0.1:9092:9092
 
     healthcheck:
       test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list"]

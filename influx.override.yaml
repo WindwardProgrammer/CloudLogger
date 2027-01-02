@@ -11,3 +11,10 @@ services:
         condition: service_healthy
       db_api: # checks that systems exist
         condition: service_started
+  # Remove ports; routed through nginx
+  influxdb2:
+    ports: !reset []
+  grafana:
+    ports: !reset []
+    environment:
+      GF_SERVER_ROOT_URL: http://grafana.foreman.localhost/
